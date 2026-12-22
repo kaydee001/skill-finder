@@ -1,0 +1,11 @@
+{
+  "name": "skill-finder-band",
+  "version": "0.12.0",
+  "description": "Skill Finder side panel: what this project is, which of your skills fit it, plugins worth adding, your installed skills, plugins and connected services, and a one-click project brief. Toggle with /skill-finder-panel.",
+  "types": "./types/index.d.ts",
+  "license": "MIT",
+  "author": {
+    "name": "kaydee001",
+    "url": "https://github.com/kaydee001"
+  }
+}

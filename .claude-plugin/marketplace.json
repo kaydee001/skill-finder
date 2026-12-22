@@ -1,0 +1,11 @@
+{
+  "name": "skillsfinder-local",
+  "owner": { "name": "kaydee001", "url": "https://github.com/kaydee001" },
+  "plugins": [
+    {
+      "name": "skill-finder-band",
+      "source": "./plugins/skill-finder-band",
+      "description": "Skill Finder side panel: which of your skills, plugins and apps fit this project, which ones just take up room, and a one-click project brief."
+    }
+  ]
+}
