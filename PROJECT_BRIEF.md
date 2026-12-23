@@ -30,7 +30,6 @@ People using Claude Code who have collected a lot of skills and plugins and lost
 - Showing secret settings of connected services (keys, tokens, addresses).
 
 ### Not decided yet
-- Whether to share it publicly through a GitHub plugin marketplace.
 - Whether the panel should offer one-click cleanup instead of asking Claude in the chat.
 
 ## Tech stack
@@ -39,27 +38,26 @@ People using Claude Code who have collected a lot of skills and plugins and lost
 - **Markdown**: the skill's instructions for Claude (`SKILL.md`).
 
 ## How to run it
-1. Install the skill: copy the `skill-finder` folder into your personal skills folder (`.claude/skills/` in your home folder).
-2. Add the panel: in Claude Code, type
+1. In Claude Code, type
    ```
    /plugin marketplace add kaydee001/skill-finder
    /plugin install skill-finder-band@skill-finder
    ```
-3. Open a new chat. The panel appears on the side. Type `/skill-finder-panel off` or `/skill-finder-panel on` to hide it or show it again.
-4. Type `/skill-finder` for the full report, `/skill-finder brief` to write this file, or `/skill-finder <what you want to do>` to find a matching command.
-5. Optional check that the script works:
+2. Open a new chat. The panel appears the first time; after that, `/skill-finder-panel` opens it and `/skill-finder-panel on` keeps it open in every chat. Tips show above the chat box as you type.
+3. Type `/skill-finder-band:skill-finder` for the full report, add `brief` to write this file, or add what you want to do to find a matching command.
+4. Optional check that the script works:
    ```
-   python skill-finder/scripts/sf.py selftest
+   python plugins/skill-finder-band/skills/skill-finder/scripts/sf.py selftest
    ```
 
 ## Project layout
-- `skill-finder/SKILL.md`: the instructions Claude follows for `/skill-finder`.
-- `skill-finder/scripts/sf.py`: the scanning script; also feeds the panel its numbers.
+- `plugins/skill-finder-band/skills/skill-finder/SKILL.md`: the instructions Claude follows for the skill-finder skill.
+- `plugins/skill-finder-band/skills/skill-finder/scripts/sf.py`: the scanning script; also feeds the panel its numbers.
 - `plugins/skill-finder-band/hooks/register.tsx`: the side panel: what it shows and what its buttons do.
 - `plugins/skill-finder-band/tests/band.test.tsx`: automatic checks for the panel. Run them with `claude plugin test plugins/skill-finder-band`.
 - `plugins/skill-finder-band/types/index.d.ts`: describes the data the panel stores.
 - `plugins/skill-finder-band/.claude-plugin/plugin.json`: the panel plugin's name and version.
-- `.claude-plugin/marketplace.json`: lets Claude Code install the panel straight from this folder.
+- `.claude-plugin/marketplace.json`: lets Claude Code install the plugin from GitHub, or from this folder.
 
 ## Recommended Claude Code skills
 - `/plugin-authoring`: building and fixing the side panel plugin.

@@ -1,22 +1,32 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderChildren } from 'claude-code'
 
-import type { Cmd, Open, Panel, Stats, View } from '../types'
+import type { Cmd, Panel, Show, Stats, Tab, View } from '../types'
 import { LOGOS } from './logos'
 
 const PANE = 'skill-finder'
 const TITLE = 'Skill Finder'
 const COMMAND = 'skill-finder-panel'
 // Remembered across sessions: once hidden, it stays hidden until unhidden.
-const HIDDEN_KEY = 'panelHidden'
+// The panel opens by itself only the first time, when you pinned it with /skill-finder-panel on,
+// or when this project recommends plugins you don't have. The tip card above the chat box is the everyday part.
+const PINNED_KEY = 'panelPinned'
+const SEEN_KEY = 'panelSeen'
 
 // The shape tag declines what an older version stored, which outlives a reload.
 const panel = atom({ plugin: 'skill-finder-band', key: 'panel' } as const, { stats: null, error: '', isScanning: false } as Panel, {
   shape: 'panel-5',
 })
-const open = atom({ plugin: 'skill-finder-band', key: 'open' } as const, { commands: false, plugins: false, services: false } as Open)
+// Which tab is showing: one thing at a time, so the panel never turns into one long scroll.
+const current = atom({ plugin: 'skill-finder-band', key: 'tab' } as const, 'home' as Tab)
 const commands = atom({ plugin: 'skill-finder-band', key: 'commands' } as const, [] as Cmd[])
 const typed = atom({ plugin: 'skill-finder-band', key: 'typed' } as const, '')
+const filter = atom({ plugin: 'skill-finder-band', key: 'filter' } as const, '')
+// What is in the chat box right now, and the draft the person closed the tip card on.
+// Which commands the Commands tab shows: all, never used, or only-when-typed.
+const showAtom = atom({ plugin: 'skill-finder-band', key: 'show' } as const, 'all' as Show)
+const draft = atom({ plugin: 'skill-finder-band', key: 'draft' } as const, '')
+const quietFor = atom({ plugin: 'skill-finder-band', key: 'quietFor' } as const, '')
 // Rows opened to their full text, lists showing every row, and plugin switches waiting for a reload.
 const view = atom({ plugin: 'skill-finder-band', key: 'view' } as const, { expanded: [], showAll: [], switching: {} } as View)
 // A newer version saved on disk than the one running now; '' while they match.
@@ -40,10 +50,34 @@ async function checkVersion($: EngineInterface): Promise<void> {
 const SERVERS = { plugin: 'engine', key: 'servers' } as const
 const PLUGINS = { plugin: 'engine', key: 'plugins' } as const
 
-// Runs the installed skill's script; -c with expanduser because the mod has no way to name the home folder.
-const CODE =
-  'import runpy,os,sys; sys.argv=["sf","stats"]; ' +
-  'runpy.run_path(os.path.expanduser("~/.claude/skills/skill-finder/scripts/sf.py"), run_name="__main__")'
+// Runs the script that ships inside this plugin; an older hand-copied skill in ~/.claude/skills is the fallback.
+const codeFor = (args: string[], root: string) =>
+  `import runpy,os,sys; sys.argv=["sf", *${JSON.stringify(args)}]; ` +
+  `p=${JSON.stringify(`${root}/skills/skill-finder/scripts/sf.py`)}; ` +
+  'p=p if os.path.exists(p) else os.path.expanduser("~/.claude/skills/skill-finder/scripts/sf.py"); ' +
+  'runpy.run_path(p, run_name="__main__")'
+
+/** Runs the script with these arguments under the first Python that answers with JSON; undefined if none does. */
+async function runScript($: EngineInterface, args: string[]): Promise<unknown> {
+  const cwd = await $.session.cwd()
+  for (const py of ['python', 'python3', 'py']) {
+    const r = await $.process.run([py, '-c', codeFor(args, $.plugin.root)], { cwd, timeoutMs: 20000 }).catch(() => undefined)
+    if (r === undefined || r.exitCode !== 0) continue
+    try {
+      return JSON.parse(r.stdout)
+    } catch {
+      // not JSON: try the next interpreter
+    }
+  }
+  return undefined
+}
+
+/** Turns skills' loading into every chat off (they still run when typed) or back on; the script backs each file up first. */
+async function setManual($: EngineInterface, names: string[], off: boolean): Promise<string[]> {
+  const r = (await runScript($, ['manual', off ? 'off' : 'on', ...names.map(n => `/${n}`)])) as { done?: string[] } | undefined
+  await refresh($)
+  return r?.done ?? []
+}
 
 async function loadCommands($: EngineInterface): Promise<void> {
   const list = await $.command.list().catch(() => [])
@@ -52,19 +86,12 @@ async function loadCommands($: EngineInterface): Promise<void> {
 
 async function refresh($: EngineInterface): Promise<void> {
   await update($, panel, p => ({ ...p, isScanning: true }))
-  void checkVersion($)
-  void loadCommands($)
-  const cwd = await $.session.cwd()
-  for (const py of ['python', 'python3', 'py']) {
-    const r = await $.process.run([py, '-c', CODE], { cwd, timeoutMs: 20000 }).catch(() => undefined)
-    if (r === undefined || r.exitCode !== 0) continue
-    try {
-      const stats = JSON.parse(r.stdout) as Stats
-      await update($, panel, p => ({ ...p, stats, error: '', isScanning: false }))
-      return
-    } catch {
-      // not JSON: try the next interpreter
-    }
+  void checkVersion($).catch(() => undefined)
+  void loadCommands($).catch(() => undefined)
+  const stats = (await runScript($, ['stats'])) as Stats | undefined
+  if (stats) {
+    await update($, panel, p => ({ ...p, stats, error: '', isScanning: false }))
+    return
   }
   await update($, panel, p => ({
     ...p,
@@ -74,12 +101,12 @@ async function refresh($: EngineInterface): Promise<void> {
 }
 
 const show = async ($: EngineInterface) => {
-  await $.store.set(HIDDEN_KEY, false)
+  await $.store.set(PINNED_KEY, true)
   return $.ui.open({ id: PANE, title: TITLE })
 }
 
 const hide = async ($: EngineInterface) => {
-  await $.store.set(HIDDEN_KEY, true)
+  await $.store.set(PINNED_KEY, false)
   await $.ui.close({ id: PANE })
 }
 
@@ -154,6 +181,12 @@ const STOP = new Set('a an and are as at be by can do does for from get help how
 const wordRe = (w: string) => new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:s|es|ed|ing|er|ers|ment)?\\b`, 'i')
 
 /** The commands most likely to help with what the person typed, best first. No model call: instant. */
+/** The floating card's picks: quiet for short drafts, slash commands already typed, and a draft whose card was closed. */
+export function tipsFor(text: string, list: Cmd[], closed = ''): Cmd[] {
+  if (text.length < 6 || text.startsWith('/') || (closed !== '' && text.startsWith(closed))) return []
+  return suggest(text, list)
+}
+
 export function suggest(text: string, list: Cmd[], max = 3): Cmd[] {
   const words = text.toLowerCase().match(/[a-z][a-z0-9-]+/g)?.filter(w => w.length >= 3 && !STOP.has(w)) ?? []
   if (words.length === 0) return []
@@ -197,6 +230,19 @@ export function recommend(s: Stats, cmds: Cmd[]): Rec[] {
   return [...mine, ...s.suggest.map(([name, does, why]) => ({ name, does, why, isInstalled: false }))]
 }
 
+/** A short badge and a plain reason for a pick, from the script's longer "why". */
+export function tagOf(r: Rec): { tag: string; why: string } {
+  const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1)
+  const brief = /^Listed in your project brief:?\s*(.*)$/.exec(r.why)
+  if (brief) return { tag: 'In your brief', why: cap(brief[1] ?? '') }
+  const made = /^Made for (.+?), which this project uses$/.exec(r.why)
+  if (made) return { tag: `For ${made[1]}`, why: firstSentence(r.does) }
+  if (!r.isInstalled) return { tag: 'Plugin to add', why: r.why }
+  if (/plugin/i.test(r.why) && /folder/i.test(r.why)) return { tag: 'Plugin project', why: 'Helps you build and fix Claude Code plugins like this one.' }
+  if (/skill/i.test(r.why) && /folder/i.test(r.why)) return { tag: 'Skill project', why: 'Helps you write and test Claude Code skills like this one.' }
+  return { tag: 'Fits here', why: r.why }
+}
+
 export const SOURCE: Record<string, string> = {
   user: 'Your own',
   plugin: 'From plugins',
@@ -211,6 +257,9 @@ export function load(tokens: number): { label: string; tone: 'success' | 'warnin
   if (tokens < 15000) return { label: 'Medium', tone: 'warning', percent }
   return { label: 'Heavy', tone: 'error', percent }
 }
+
+// How much of every chat the skills take, in words: the level already says if that is good.
+const SHARE: Record<string, string> = { Light: 'a small part', Medium: 'a fair part', Heavy: 'a big part' }
 
 type Health = { label: string; tone: 'success' | 'warning' | 'error'; issues: string[] }
 
@@ -238,11 +287,12 @@ export function health(s: Stats): Health {
 
 
 // What each button asks Claude, as if the person typed it: a press is consent for one turn.
+// Named by skill, not by slash command: from the plugin it is /skill-finder-band:skill-finder, hand-copied it is /skill-finder.
 export const ASK = {
-  report: 'Use /skill-finder to give me the full report for this project.',
-  cleanup: 'Use /skill-finder to show me how to clean up my skills setup, in plain words.',
-  brief: 'Use /skill-finder brief to write the project brief (PROJECT_BRIEF.md) for this project.',
-  find: (task: string) => `Use /skill-finder to find the best skill for this: ${task}`,
+  report: 'Use the skill-finder skill to give me the full report for this project.',
+  cleanup: 'Use the skill-finder skill to show me how to clean up my skills setup, in plain words.',
+  brief: 'Use the skill-finder skill in brief mode to write the project brief (PROJECT_BRIEF.md) for this project.',
+  find: (task: string) => `Use the skill-finder skill to find the best skill for this: ${task}`,
 }
 
 export const register: Register = on => {
@@ -251,15 +301,22 @@ export const register: Register = on => {
     // Runs again on every /reload-plugins: from here the engine's own on/off is the truth, so no switch stays "waiting".
     await update($, view, x => ({ ...x, switching: {} }))
     await checkVersion($)
-    stopWatch ??= $.clock.every(30000, () => void checkVersion($))
+    stopWatch ??= $.clock.every(30000, () => void checkVersion($).catch(() => undefined))
     await $.command.register({
       name: COMMAND,
-      description: 'Show or hide the Skill Finder side panel (on | off; no argument toggles)',
+      description: 'Show or hide the Skill Finder side panel; on keeps it open in every chat (on | off; no argument toggles)',
       argumentHint: '[on | off]',
     })
-    const hidden = await $.store.get(HIDDEN_KEY).catch(() => undefined)
-    if (hidden !== true) void $.ui.open({ id: PANE, title: TITLE })
-    void refresh($)
+    const pinned = (await $.store.get(PINNED_KEY).catch(() => undefined)) === true
+    const seen = (await $.store.get(SEEN_KEY).catch(() => undefined)) === true
+    if (pinned || !seen) {
+      void $.ui.open({ id: PANE, title: TITLE }).catch(() => undefined)
+      await $.store.set(SEEN_KEY, true).catch(() => undefined)
+    }
+    void refresh($).then(async () => {
+      const wants = (await read($, panel)).stats?.projectWants ?? []
+      if (wants.some(([, have]) => !have)) void $.ui.open({ id: PANE, title: TITLE }).catch(() => undefined) // something here needs you
+    }).catch(() => undefined) // the session may end before the scan does
     return result
   })
 
@@ -269,15 +326,65 @@ export const register: Register = on => {
     if (wantOpen) {
       await show($)
       void refresh($)
-      return { text: 'Skill Finder panel shown. Hide it with the ✕ at its top or /skill-finder-panel off.' }
+      return { text: 'Skill Finder panel shown, and it will open in every chat. Hide it with the close mark at its top or /skill-finder-panel off.' }
     }
     await hide($)
-    return { text: 'Skill Finder panel hidden. Bring it back with /skill-finder-panel.' }
+    return { text: 'Skill Finder panel hidden. Tips still show above the chat box as you type. Bring the panel back with /skill-finder-panel.' }
+  })
+
+  // The floating tip card: follow what is typed in the chat box.
+  on('prompt.edit', async ($, e, next) => {
+    const box = await next(e)
+    await update($, draft, () => box.text)
+    return box
+  })
+  on('prompt.change', async ($, e, next) => {
+    const result = await next(e)
+    await update($, draft, () => e.text)
+    return result
+  })
+  on('prompt.submit', async ($, e, next) => {
+    await update($, draft, () => '')
+    await update($, quietFor, () => '')
+    return next(e)
+  })
+
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const text = (await read($, draft)).trim()
+    const closed = await read($, quietFor)
+    const tips = e.props.hasSurvey ? [] : tipsFor(text, await read($, commands), closed)
+    if (tips.length === 0) return next(e)
+    const { Box, Text, Button } = $.ui.resolve(e)
+    const isTerminal = e.surface === 'terminal'
+    const hue = '#4cc9e0' // the Commands tab's color: these are commands
+    return (
+      <Box flexDirection="row" backgroundColor={isTerminal ? 'userMessageBackground' : `${hue}14`} borderStyle={isTerminal ? undefined : 'round'} borderColor={`${hue}55`}>
+        <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0} paddingX={isTerminal ? 1 : 'md'} paddingY={isTerminal ? 0 : 'sm'} gap={isTerminal ? 0 : 'xs'}>
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
+            <Text size="caption" weight="semibold" bold color={hue}>
+              Could help with this
+            </Text>
+            <Button key="tips-close" plain dimColor label="Hide" onPress={() => update($, quietFor, () => text)} />
+          </Box>
+          {tips.map(c => (
+            <Box flexDirection="row" gap={1} alignItems="center">
+              <Button key={`tip-${c.name}`} variant="secondary" label={`/${c.name}`} onPress={() => void $.prompt.fill({ text: `/${c.name} ${text}` })} />
+              <Text size="caption" dimColor wrap="truncate-end">
+                {firstSentence(c.description)}
+              </Text>
+            </Box>
+          ))}
+          <Text size="caption" dimColor>
+            Press one to put it in front of your message.
+          </Text>
+        </Box>
+      </Box>
+    )
   })
 
   // Closing the pane by its own close mark counts as hiding it, so it stays closed next session too.
   on('ui.close', async ($, e, next) => {
-    if (e.id === PANE && e.origin.kind === 'person') await $.store.set(HIDDEN_KEY, true)
+    if (e.id === PANE && e.origin.kind === 'person') await $.store.set(PINNED_KEY, false)
     return next(e)
   })
 
@@ -286,9 +393,11 @@ export const register: Register = on => {
     const { Box, Text, Button, Input } = els
     const Svg = e.surface !== 'terminal' && 'Svg' in els ? els.Svg : undefined // the terminal draws no Svg: it keeps the letter tile
     const p = await read($, panel)
-    const folds = await read($, open)
+    const tab = await read($, current)
     const cmds = await read($, commands)
     const text = await read($, typed)
+    const needle = await read($, filter)
+    const showing = await read($, showAtom)
     const pending = await read($, newer)
     const v = await read($, view)
     const servers = (await $.state.get(SERVERS).catch(() => undefined))?.value
@@ -301,54 +410,56 @@ export const register: Register = on => {
         $.ui.toast("Couldn't start that. Try typing /skill-finder instead.")
       })
     }
+    // Puts the command in the chat box, ready to send; copies it where the box can't be reached.
+    const useCommand = async (name: string) => {
+      const done = await $.prompt.fill({ text: `/${name} ` }).catch(() => ({ isFilled: false }))
+      if (!done.isFilled) await copyCommand(name)
+    }
     const copyCommand = async (name: string) => {
       const done = await $.ui.copy({ text: `/${name}`, surface: e.surface })
       $.ui.toast(done.isCopied ? `Copied /${name}. Paste it in the chat box.` : `Type /${name} in the chat box.`)
     }
 
-    // ── Building blocks: one look everywhere ──────────────────────────────
-    // Small grey text is only for details; main text keeps full contrast.
+    // ── Building blocks: quiet rows, few boxes ─────────────────────────────
+    // Room to breathe: sections far apart, rows clearly apart, a label and its detail close together.
+    const GAP = { section: isTerminal ? 1 : 'lg', block: isTerminal ? 1 : 'sm', tight: isTerminal ? 0 : 'xs' } as const
+    const PAD = isTerminal ? 1 : 'md' // inside a card or tile
+    const RULE = isTerminal ? 'promptBorder' : '#2b2b2b'
+    const tint = isTerminal ? 'userMessageBackground' : '#8080801f'
+    // Each tab has its own color, so you always know where you are: its tab line, group labels and card edges.
+    // None is green, amber or red: those stay for good, needs a look and broken.
+    const HUE: Record<Tab, string> = { home: '#7aa2ff', commands: '#4cc9e0', plugins: '#b48cf2', apps: '#f08fb0' }
+    const wash = (hue: string) => (isTerminal ? tint : `${hue}14`) // the same color, barely there, behind a card
     const detail = (t: string) => (
       <Text size="caption" dimColor wrap="truncate-end">
         {t}
       </Text>
     )
-    const flip = (k: 'expanded' | 'showAll', id: string) =>
-      update($, view, v => ({ ...v, [k]: v[k].includes(id) ? v[k].filter(x => x !== id) : [...v[k], id] }))
-    // Room to breathe: sections far apart, rows clearly apart, a label and its detail close together.
-    const GAP = { section: isTerminal ? 1 : 'xl', block: isTerminal ? 1 : 'md', tight: isTerminal ? 0 : 'xs' } as const
     const full = (body: string) => (
       <Text size="caption" dimColor wrap="wrap">
         {body}
       </Text>
     )
-    // A bordered card: title on the left, an optional badge or button on the right.
-    const card = (title: string, right: RenderChildren | null, body: RenderChildren) => (
-      <Box flexDirection="column" borderStyle="round" borderColor="promptBorder" paddingX={isTerminal ? 1 : 2} paddingY={isTerminal ? 0 : 2} gap={GAP.block}>
-        <Box flexDirection="row" justifyContent="space-between" alignItems="center">
-          <Text size="body" weight="semibold" bold>
-            {title}
-          </Text>
-          {right}
-        </Box>
-        {body}
+    const heading = (t: string, right?: RenderChildren) => (
+      <Box flexDirection="row" justifyContent="space-between" alignItems="center">
+        <Text weight="semibold" bold>
+          {t}
+        </Text>
+        {right}
       </Box>
     )
-    // A name on a soft tinted background, so it stands out from its description.
-    // Graphical surfaces get a see-through grey that suits light and dark themes.
-    const chipBg = isTerminal ? 'userMessageBackground' : '#8080802e'
-    const chip = (body: RenderChildren) => (
-      <Box backgroundColor={chipBg} paddingX={1} flexShrink={1}>
-        {body}
-      </Box>
+    const groupLabel = (t: string) => (
+      <Text size="caption" weight="semibold" bold color={HUE[tab]}>
+        {t}
+      </Text>
     )
-    const chipText = (name: string, dim = false) =>
-      chip(
-        <Text mono weight="semibold" bold wrap="truncate-end" dimColor={dim}>
-          {name}
-        </Text>,
-      )
-    // The app's logo where the surface can draw one; elsewhere a letter tile in its brand color.
+    const flip = (k: 'expanded' | 'showAll', id: string) =>
+      update($, view, x => ({ ...x, [k]: x[k].includes(id) ? x[k].filter(y => y !== id) : [...x[k], id] }))
+    const mono = (t: string, dim?: boolean) => (
+      <Text mono wrap="truncate-end" dimColor={dim}>
+        {t}
+      </Text>
+    )
     const appIcon = (label: string) => {
       const svg = logoSvg(label)
       return Svg && svg ? <Svg source={svg} alt={`${label} logo`} width={20} height={20} /> : letterTile(label)
@@ -360,65 +471,25 @@ export const register: Register = on => {
         </Text>
       </Box>
     )
-    // A name that opens to its details: ▸ says there's more, ▾ says it's open.
-    const opener = (id: string, name: string, dim?: boolean) =>
-      chip(
-        <Button key={`row-${id}`} plain onPress={() => flip('expanded', id)}>
-          <Text mono weight="semibold" bold dimColor={dim}>
-            {name}
-          </Text>
-          <Text dimColor>{v.expanded.includes(id) ? ' ▾' : ' ▸'}</Text>
-        </Button>,
-      )
-    type RowSpec = { id: string; name: string; status?: string; tone?: Tone | 'suggestion'; sub?: string; showSub?: boolean; dim?: boolean; icon?: RenderChildren; action?: RenderChildren }
-    // A list row: [icon] name left, colored status (and any switch) right. Details only once the name is pressed,
-    // unless showSub says they matter at a glance (how to fix an app).
-    const row = (r: RowSpec) => (
-      <Box flexDirection="column" gap={GAP.tight}>
-        <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
-          <Box flexDirection="row" gap={1} flexShrink={1} alignItems="center">
-            {r.icon}
-            {r.sub && !r.showSub ? opener(r.id, r.name, r.dim) : chipText(r.name, r.dim)}
-          </Box>
-          <Box flexDirection="row" gap={1} alignItems="center" flexShrink={0}>
-            {r.status && (
-              <Text size="caption" color={r.tone} dimColor={r.tone === undefined}>
-                {r.tone === undefined ? r.status : `● ${r.status}`}
-              </Text>
-            )}
-            {r.action}
-          </Box>
-        </Box>
-        {r.sub && (r.showSub || v.expanded.includes(r.id)) && full(r.sub)}
+    // One card of the deck: a soft tint, the title line, then what it is in plain words.
+    const card = (children: RenderChildren, hue: string = HUE[tab]) => (
+      <Box flexDirection="column" backgroundColor={wash(hue)} borderStyle={isTerminal ? undefined : 'round'} borderColor={`${hue}40`} paddingX={PAD} paddingY={isTerminal ? 0 : PAD} gap={GAP.tight}>
+        {children}
       </Box>
     )
-    // A big number over a small label.
-    const tile = (n: number, label: string) => (
-      <Box flexDirection="column" flexGrow={1}>
-        <Text size="heading" weight="bold" bold>
-          {n}
-        </Text>
-        {detail(label)}
-      </Box>
-    )
-    // One list open at a time, so the panel never turns into one long scroll.
-    const fold = (k: keyof Open, label: string, count: number, warn?: string) => (
-      <Box flexDirection="row" justifyContent="space-between" alignItems="center">
-        <Button key={`fold-${k}`} plain label={`${folds[k] ? '▾' : '▸'}  ${label}`} onPress={() => openOnly(k)} />
-        <Text size="caption" color={warn ? 'warning' : undefined} dimColor={!warn}>
-          {warn ? `● ${warn}` : `${count}`}
+    const pill = (t: string, tone?: Tone | 'suggestion' | string) => (
+      <Box borderStyle="round" borderColor={tone ?? 'promptBorder'} paddingX={1} flexShrink={0}>
+        <Text size="caption" color={tone} dimColor={tone === undefined}>
+          {t}
         </Text>
       </Box>
     )
-    const openOnly = (k: keyof Open) => update($, open, o => ({ commands: false, plugins: false, services: false, [k]: !o[k] }))
-    // An open list: a colored rail down its left edge marks where it starts and ends.
-    const list = (k: keyof Open, label: string, body: RenderChildren) => (
-      <Box flexDirection="row" gap={isTerminal ? 1 : 'md'} paddingY={1}>
-        <Box width={isTerminal ? 1 : 0.3} backgroundColor="suggestion" flexShrink={0} />
-        <Box flexDirection="column" gap={GAP.block} flexGrow={1} flexShrink={1}>
-          {body}
-          <Button key={`close-${k}`} plain dimColor label={`▴ Close ${label.toLowerCase()}`} onPress={() => openOnly(k)} />
+    const titleLine = (left: RenderChildren, right?: RenderChildren) => (
+      <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
+        <Box flexDirection="row" gap={1} flexShrink={1} alignItems="center">
+          {left}
         </Box>
+        {right}
       </Box>
     )
     // Long groups show their first few, the rest a press away.
@@ -431,11 +502,10 @@ export const register: Register = on => {
         </Box>
       )
     }
-
     const footer = (
       <Box flexDirection="row" gap={2} justifyContent="center">
-        <Button key="report" plain label="Full report" onPress={() => ask(ASK.report, 'Full report')} />
-        <Button key="refresh" plain label={p.isScanning ? 'Scanning…' : '↻ Rescan'} onPress={() => refresh($)} />
+        <Button key="report" plain label="Ask Claude for a full report" onPress={() => ask(ASK.report, 'Full report')} />
+        <Button key="refresh" plain label={p.isScanning ? 'Scanning…' : 'Rescan'} onPress={() => refresh($)} />
       </Box>
     )
 
@@ -448,19 +518,13 @@ export const register: Register = on => {
       )
     }
 
-    const verdict = health(s)
     const level = load(s.tokens)
     const hints = suggest(text, cmds)
     const usageOf = new Map(s.skillList.map(r => [r[0].slice(1), r]))
-    const cmdOf = new Map(cmds.map(c => [c.name, c]))
-    // One short tag per problem; the Clean up button is the fix for all of them.
-    const tidy = [
-      s.neverUsedCount > 0 && `${s.neverUsedCount} never used`,
-      s.offTopicCount > 0 && `${s.offTopicCount} not for this project`,
-      s.overlaps > 0 && `${s.overlaps} look alike`,
-    ].filter((t): t is string => Boolean(t))
+    const tidyCount = s.neverUsedCount + s.offTopicCount + s.overlaps
     const projectLine = !s.hasProject ? 'No project files yet' : s.project.startsWith('No project') ? '' : s.project
     const recs = recommend(s, cmds)
+    const mostUsed = s.skillList.filter(r => r[4] > 0).sort((a, b) => b[4] - a[4]).slice(0, 5).map(r => r[0].slice(1))
 
     // Commands: your own first, Claude Code's built-ins last; most used first inside each group.
     const groups = Object.keys(SOURCE)
@@ -480,11 +544,38 @@ export const register: Register = on => {
       const id = s.pluginKeys[name] ?? name
       const verb = wantOn ? 'enable' : 'disable'
       try {
-        const { text } = await $.command.run({ command: 'plugin', args: `${verb} ${id}` })
-        if (/unknown|not found|error|fail|couldn/i.test(text ?? '')) throw new Error(text)
+        const { text: said } = await $.command.run({ command: 'plugin', args: `${verb} ${id}` })
+        if (/unknown|not found|error|fail|couldn/i.test(said ?? '')) throw new Error(said)
         await update($, view, x => ({ ...x, switching: { ...x.switching, [name]: wantOn } }))
       } catch {
-        await copyCommand(`plugin ${verb} ${id}`) // the command couldn't run from here: let the person paste it
+        // the command couldn't run from here: say so, and let the person paste it
+        const done = await $.ui.copy({ text: `/plugin ${verb} ${id}`, surface: e.surface })
+        $.ui.toast(`Couldn't switch ${name} from here. ${done.isCopied ? 'Copied the command: paste it in the chat box.' : `Type /plugin ${verb} ${id} in the chat box.`}`)
+      }
+    }
+    // What this project recommends (its .claude/settings.json), and adding to that list.
+    const missing = (s.projectWants ?? []).filter(([, have]) => !have).map(([id]) => id)
+    const inProject = new Set((s.projectWants ?? []).map(([id]) => id))
+    const projectSkills = new Set(s.skillList.filter(r => r[2] === 'project').map(r => r[0].slice(1)))
+    const cmdByName = new Map(cmds.map(c => [c.name, c]))
+    /** What "Add to this project" would add for a command or plugin, or undefined when it can't be shared. */
+    const shareIdFor = (name: string, plugin?: string): string | undefined => {
+      if (!plugin && usageOf.get(name)?.[2] === 'user' && !projectSkills.has(name)) return `/${name}`
+      const key = s.pluginKeys[plugin ?? cmdByName.get(name)?.plugin ?? '']
+      return key && !key.endsWith('@synced') && !inProject.has(key) ? key : undefined
+    }
+    const share = async (id: string) => {
+      const r = (await runScript($, ['share', id])) as { message?: string } | undefined
+      $.ui.toast(r?.message ?? "Couldn't add that to this project.")
+      await refresh($)
+    }
+    const installPlugin = async (id: string) => {
+      try {
+        const { text: said } = await $.command.run({ command: 'plugin', args: `install ${id}` })
+        if (/unknown|not found|error|fail|couldn/i.test(said ?? '')) throw new Error(said)
+        $.ui.toast(`Installing ${id.split('@')[0]}. Press Apply when you're done to load it.`)
+      } catch {
+        await copyCommand(`plugin install ${id}`)
       }
     }
     const applyPlugins = async () => {
@@ -495,46 +586,34 @@ export const register: Register = on => {
     const needsYou = svc.filter(sv => !sv.isInternal && (sv.state === 'needs-auth' || sv.state === 'failed' || sv.state === 'disabled'))
     const working = svc.filter(sv => !sv.isInternal && !needsYou.includes(sv))
     const internal = svc.filter(sv => sv.isInternal).length
-    const serviceRow = (sv: (typeof svc)[number]) => {
-      const [state, tone, fix] = SERVER_STATE[sv.state] ?? [sv.state, undefined, '']
-      return row({ id: `svc-${sv.name}`, name: sv.label, status: state, tone, sub: fix ? `To fix, ${fix}` : `From ${sv.from}`, showSub: fix !== '', icon: appIcon(sv.label) })
-    }
 
-    return (
-      <Box flexDirection="column" gap={GAP.section}>
-        {pending !== '' && (
-          <Box flexDirection="column" borderStyle="round" borderColor="suggestion" paddingX={1} gap={isTerminal ? 0 : 'xs'}>
-            <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
-              <Text weight="semibold" bold color="suggestion">
-                Update ready (v{pending})
-              </Text>
-              <Button key="reload" variant="primary" label="Copy /reload-plugins" onPress={() => copyCommand('reload-plugins')} />
+    // ── Tabs ──────────────────────────────────────────────────────────────
+    const TABS: [Tab, string, string, boolean][] = [
+      ['home', 'For you', '', false],
+      ['commands', 'Commands', `${cmds.length}`, false],
+      ['plugins', 'Plugins', plugins ? `${chosenPlugins.length}` : '', false],
+      ['apps', 'Apps', needsYou.length > 0 ? `· ${needsYou.length} to fix` : `${working.length}`, needsYou.length > 0],
+    ]
+    const tabBar = (
+      <Box flexDirection="column">
+        <Box flexDirection="row" gap={isTerminal ? 2 : 'md'}>
+          {TABS.map(([id, label, count, warn]) => (
+            <Box flexDirection="column" gap={GAP.tight}>
+              <Button key={`tab-${id}`} plain dimColor={tab !== id} label={count ? `${label} ${count}` : label} onPress={() => update($, current, () => id)} />
+              <Box height={isTerminal ? 1 : 0.2} width="100%" backgroundColor={tab === id ? (warn ? 'warning' : HUE[id]) : undefined} />
             </Box>
-            {detail('Paste it in the chat to switch. No new chat needed.')}
-          </Box>
-        )}
-
-        {/* Where you are */}
-        <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
-          <Box flexDirection="column" flexShrink={1}>
-            <Text size="title" weight="bold" bold wrap="truncate-end">
-              {s.dir}
-            </Text>
-            {projectLine !== '' && detail(projectLine)}
-          </Box>
-          <Button
-            key="brief"
-            variant="secondary"
-            label={s.brief.exists ? '✎ Update brief' : '✎ Write brief'}
-            onPress={() => ask(ASK.brief, s.brief.exists ? 'Update project brief' : 'Write project brief')}
-          />
+          ))}
         </Box>
+        <Box height={isTerminal ? 0 : 0.1} width="100%" backgroundColor={RULE} />
+      </Box>
+    )
 
-        {/* Find a command: the box itself asks the question */}
+    const homeTab = (
+      <Box flexDirection="column" gap={GAP.section}>
         <Box flexDirection="column" gap={GAP.block}>
           <Input
             key="ask"
-            placeholder="⌕  What do you want to do?"
+            placeholder="What do you want to do?"
             submitLabel="Find"
             onInput={value => void update($, typed, () => value)}
             onSubmit={value => {
@@ -544,167 +623,294 @@ export const register: Register = on => {
           />
           {hints.map(c => (
             <Box flexDirection="column" gap={GAP.tight}>
-              <Box flexDirection="row">{chip(<Button key={`hint-${c.name}`} plain label={`/${c.name}`} onPress={() => copyCommand(c.name)} />)}</Box>
+              <Box flexDirection="row">
+                <Button key={`hint-${c.name}`} plain label={`/${c.name}`} onPress={() => useCommand(c.name)} />
+              </Box>
               {full(firstSentence(c.description))}
             </Box>
           ))}
-          {hints.length > 0 && detail('Click a name to copy it, then paste in the chat.')}
+          {hints.length > 0 && detail('Press a name to put it in the chat box.')}
           {hints.length === 0 && text.trim().length >= 3 && detail('No direct match. Press Find and Claude will look deeper.')}
         </Box>
 
-        {/* Is my setup OK? */}
+        {missing.length > 0 &&
+          card(
+            [
+              titleLine(<Text weight="semibold" bold>This project recommends</Text>, detail(plural(missing.length, 'plugin'))),
+              <Text size="caption" wrap="wrap">
+                Someone listed these in this project's settings, and you don't have them yet.
+              </Text>,
+              ...missing.map(id =>
+                titleLine(
+                  <Text mono wrap="truncate-end">{id.split('@')[0]}</Text>,
+                  <Button key={`install-${id}`} variant="primary" label="Install" onPress={() => installPlugin(id)} />,
+                ),
+              ),
+              <Box flexDirection="row">
+                <Button key="apply-recs" plain label="Apply after installing" onPress={applyPlugins} />
+              </Box>,
+            ],
+            HUE.home,
+          )}
+
         {card(
-          'Your setup',
-          <Text size="caption" color={verdict.tone}>
-            ● {verdict.label}
-          </Text>,
-          <Box flexDirection="column" gap={GAP.block}>
-            <Box flexDirection="row" gap={2}>
-              {tile(s.items, 'skills')}
-              {plugins !== undefined && tile(chosenPlugins.filter(isOn).length, 'plugins on')}
-              {servers !== undefined && tile(needsYou.length + working.length, 'apps')}
-            </Box>
-            <Box flexDirection="column" gap={isTerminal ? 0 : 'xs'}>
-              <Box backgroundColor="promptBorder" height={isTerminal ? 1 : 0.3} width="100%">
-                <Box backgroundColor={level.tone} width={`${level.percent}%`} height={isTerminal ? 1 : 0.3} />
+          [
+            titleLine(
+              <Text weight="semibold" bold color={level.tone}>
+                {`${level.label} setup`}
+              </Text>,
+              detail(plural(s.items, 'skill')),
+            ),
+            <Text size="caption" wrap="wrap">
+              {`Your skills take ${SHARE[level.label] ?? 'some'} of every chat. ${tidyCount > 0 ? `${plural(tidyCount, 'thing')} could be tidied.` : 'Nothing to tidy.'}`}
+            </Text>,
+            tidyCount > 0 && (
+              <Box flexDirection="row">
+                <Button key="tips" variant="secondary" label="Ask Claude to help tidy" onPress={() => ask(ASK.cleanup, 'Clean up')} />
               </Box>
-              <Text size="caption">
-                <Text color={level.tone} bold>
-                  {level.label}
-                </Text>
-                <Text dimColor> load on every chat</Text>
-              </Text>
-            </Box>
-            {tidy.length > 0 ? (
-              <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
-                <Box flexDirection="row" flexWrap="wrap" gap={1} flexShrink={1}>
-                  {tidy.map(t => (
-                    <Text size="caption" color="warning">
-                      ● {t}
-                    </Text>
-                  ))}
-                </Box>
-                <Button key="tips" variant="primary" label="Clean up" onPress={() => ask(ASK.cleanup, 'Clean up')} />
-              </Box>
-            ) : (
-              <Text color="success">✓ Nothing to clean up</Text>
-            )}
-          </Box>,
+            ),
+          ],
+          HUE.home,
         )}
 
-        {/* Recommendations: one card each, saying what it does and why it fits here */}
         <Box flexDirection="column" gap={GAP.block}>
-          <Box flexDirection="row" justifyContent="space-between" alignItems="center">
-            <Text size="body" weight="semibold" bold>
-              Recommended for this project
-            </Text>
-            {recs.length > 0 && <Text size="caption" dimColor>{`${recs.length}`}</Text>}
-          </Box>
-          {!s.hasProject && detail('Open a project folder, or write a brief, to see what fits.')}
-          {s.hasProject && recs.length === 0 && detail('Nothing stands out yet. A project brief helps.')}
+          {heading(
+            'Picked for this project',
+            <Button
+              key="brief"
+              plain
+              label={s.brief.exists ? 'Update brief' : 'Write brief'}
+              onPress={() => ask(ASK.brief, s.brief.exists ? 'Update project brief' : 'Write project brief')}
+            />,
+          )}
+          {recs.length === 0 && detail(s.hasProject ? 'Nothing stands out yet. A project brief helps.' : 'Open a project folder, or write a brief, to see what fits.')}
           {capped(
             'recs',
             recs,
-            r => (
-              <Box flexDirection="column" borderStyle="round" borderColor={r.isInstalled ? 'promptBorder' : 'suggestion'} paddingX={isTerminal ? 1 : 2} paddingY={isTerminal ? 0 : 1} gap={GAP.block}>
-                <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
-                  {r.does !== '' ? opener(`rec-${r.name}`, r.isInstalled ? `/${r.name}` : r.name) : chipText(r.isInstalled ? `/${r.name}` : r.name)}
-                  <Text size="caption" color={r.isInstalled ? 'success' : 'suggestion'}>
-                    {r.isInstalled ? '✓ You have it' : '+ Plugin to add'}
-                  </Text>
-                </Box>
-                <Text size="caption">
-                  <Text bold>Why here: </Text>
-                  {r.why}
-                </Text>
-                {r.does !== '' && v.expanded.includes(`rec-${r.name}`) && full(r.does)}
-                <Box flexDirection="row">
-                  <Button
-                    key={`use-${r.name}`}
-                    variant="secondary"
-                    label={r.isInstalled ? `Copy /${r.name}` : 'Copy install command'}
-                    onPress={() => copyCommand(r.isInstalled ? r.name : `plugin install ${r.name}`)}
-                  />
-                </Box>
-              </Box>
-            ),
+            r => {
+              const { tag, why } = tagOf(r)
+              const shown = r.isInstalled ? `/${r.name}` : r.name
+              const isOpen = v.expanded.includes(`rec-${r.name}`)
+              return card(
+                <Box flexDirection="column" gap={GAP.block}>
+                  <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
+                    <Text mono weight="semibold" bold wrap="truncate-end">
+                      {shown}
+                    </Text>
+                    {pill(tag, r.isInstalled ? undefined : HUE.home)}
+                  </Box>
+                  {why !== '' && (
+                    <Text size="caption" wrap="wrap" maxLines={2}>
+                      {why}
+                    </Text>
+                  )}
+                  {isOpen && r.does !== '' && full(r.does)}
+                  <Box flexDirection="row" gap={1}>
+                    <Button
+                      key={`use-${r.name}`}
+                      variant="primary"
+                      label={r.isInstalled ? 'Use it' : 'Copy install command'}
+                      onPress={() => (r.isInstalled ? useCommand(r.name) : copyCommand(`plugin install ${r.name}`))}
+                    />
+                    {r.does !== '' && <Button key={`does-${r.name}`} plain label={isOpen ? 'Hide details' : 'What it does'} onPress={() => flip('expanded', `rec-${r.name}`)} />}
+                    {r.isInstalled && shareIdFor(r.name) && <Button key={`share-${r.name}`} plain label="Add to this project" onPress={() => share(shareIdFor(r.name)!)} />}
+                  </Box>
+                </Box>,
+                HUE.home,
+              )
+            },
             3,
           )}
         </Box>
 
-        {/* Everything installed, one list open at a time */}
-        <Box flexDirection="column">
-          {fold('commands', 'Slash commands', cmds.length)}
-          {folds.commands &&
-            list(
-              'commands',
-              'Slash commands',
-              groups.map(([src, items]) => (
-                <Box flexDirection="column" gap={1}>
-                  <Box flexDirection="row" justifyContent="space-between">
-                    <Text size="footnote" weight="semibold" bold color="suggestion">
-                      {SOURCE[src]} ({items.length})
-                    </Text>
-                  </Box>
-                  {capped(`group-${src}`, items, c => {
-                    const u = usageOf.get(c.name)
-                    const tag = u === undefined ? '' : u[3] ? 'only when typed' : u[4] > 0 ? `used ${u[4]}× · ${ago(u[5])}` : 'never used'
-                    return row({ id: `cmd-${c.name}`, name: `/${c.name}`, status: tag, tone: tag.startsWith('used') ? 'success' : undefined, sub: c.description || 'No description', dim: tag === 'never used' })
-                  })}
-                </Box>
-              )),
-            )}
+        {mostUsed.length > 0 && (
+          <Box flexDirection="column" gap={GAP.block}>
+            {heading('You use most')}
+            <Box flexDirection="row" flexWrap="wrap" gap={1}>
+              {mostUsed.map(name => (
+                <Button key={`top-${name}`} variant="secondary" label={`/${name}`} onPress={() => useCommand(name)} />
+              ))}
+            </Box>
+          </Box>
+        )}
+      </Box>
+    )
 
-          {plugins !== undefined && fold('plugins', 'Plugins', chosenPlugins.length)}
-          {plugins !== undefined &&
-            folds.plugins &&
-            list(
-              'plugins',
-              'Plugins',
-              <Box flexDirection="column" gap={1}>
-                {unapplied.length > 0 && (
-                  <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
-                    <Text size="caption" color="warning">
-                      ● {plural(unapplied.length, 'change')} waiting
-                    </Text>
-                    <Button key="apply-plugins" variant="primary" label="Apply now" onPress={applyPlugins} />
-                  </Box>
-                )}
-                {chosenPlugins.length === 0 && detail('No plugins yet. Browse some with /plugin.')}
-                {chosenPlugins.map(pl => {
-                  const isOnNow = isOn(pl)
-                  const waiting = unapplied.includes(pl)
-                  const [state, tone] = waiting ? [isOnNow ? 'On after apply' : 'Off after apply', 'warning' as const] : (PLUGIN_STATE[pl.state] ?? [pl.state, undefined])
-                  const n = s.pluginSkills[pl.name]
-                  const isSelf = pl.name === 'skill-finder-band'
-                  return row({
-                    id: `pl-${pl.name}`,
-                    name: pl.name,
-                    status: state,
-                    tone,
-                    dim: !isOnNow,
-                    sub: isSelf ? 'This panel' : `${n ? `${plural(n, 'skill')} · ` : ''}${WHERE[pl.scope] ?? pl.scope}`,
-                    action: isSelf ? undefined : <Button key={`switch-${pl.name}`} variant="secondary" label={isOnNow ? 'Turn off' : 'Turn on'} onPress={() => switchPlugin(pl.name, !isOnNow)} />,
-                  })
-                })}
-                {builtinPlugins > 0 && detail(`+ ${builtinPlugins} built into Claude Code. You can ignore these.`)}
-              </Box>,
-            )}
-
-          {servers !== undefined && fold('services', 'Connected apps', needsYou.length + working.length, needsYou.length > 0 ? `${needsYou.length} need${needsYou.length === 1 ? 's' : ''} you` : undefined)}
-          {servers !== undefined &&
-            folds.services &&
-            list(
-              'services',
-              'Connected apps',
-              <Box flexDirection="column" gap={1}>
-                {needsYou.map(serviceRow)}
-                {working.map(serviceRow)}
-                {needsYou.length + working.length === 0 && detail('None yet. Plugins often bring some.')}
-                {internal > 0 && detail(`+ ${internal} run by Claude Code itself. You can ignore these.`)}
-              </Box>,
-            )}
+    // What you can type: find one, see what it does, see if you ever use it.
+    const words = needle.toLowerCase().split(/\s+/).filter(Boolean)
+    const matches = (c: Cmd) => words.every(w => `${c.name} ${c.description}`.toLowerCase().includes(w))
+    const usage = (name: string) => {
+      const u = usageOf.get(name)
+      return u === undefined ? '' : u[3] ? 'Runs only when you type it' : u[4] > 0 ? `Used ${u[4]}× · last ${ago(u[5])}` : 'Never used'
+    }
+    const SHOWS: [Show, string, (c: Cmd) => boolean][] = [
+      ['all', 'All', () => true],
+      ['never', 'Never used', c => usage(c.name) === 'Never used'],
+      ['manual', 'Only when typed', c => usage(c.name) === 'Runs only when you type it'],
+    ]
+    const keep = SHOWS.find(([id]) => id === showing)?.[2] ?? (() => true)
+    const shownGroups = groups.map(([src, items]) => [src, items.filter(c => matches(c) && keep(c))] as const).filter(([, items]) => items.length > 0)
+    const switchable = new Set(s.canSwitch.map(c => c.slice(1)))
+    const neverMine = cmds.filter(c => switchable.has(c.name) && usage(c.name) === 'Never used').map(c => c.name)
+    const switchSkills = async (names: string[], off: boolean) => {
+      const done = await setManual($, names, off)
+      await update($, view, x => ({ ...x, expanded: x.expanded.filter(id => id !== 'confirm-never') }))
+      const what = done.length === 1 ? (done[0] ?? "") : plural(done.length, "skill")
+      $.ui.toast(
+        done.length === 0
+          ? "Couldn't change that. Press Ask Claude to help tidy on For you instead."
+          : off
+            ? `Turned off ${what}. New chats won't load ${done.length === 1 ? 'it' : 'them'}, and you can still type ${done.length === 1 ? 'it' : 'them'}. A copy is saved in skill-finder-backups.`
+            : `Turned ${what} back on. New chats will load ${done.length === 1 ? 'it' : 'them'} again.`,
+      )
+    }
+    const isConfirming = v.expanded.includes('confirm-never')
+    const commandCard = (c: Cmd) => {
+      const said = usage(c.name)
+      const short = firstSentence(c.description || 'No description')
+      const hasMore = c.description.length > short.length
+      const isOpen = v.expanded.includes(`cmd-${c.name}`)
+      return card([
+        titleLine(
+          <Text mono weight="semibold" bold wrap="truncate-end" dimColor={said === 'Never used'}>{`/${c.name}`}</Text>,
+          <Button key={`copy-${c.name}`} variant="secondary" label="Use" onPress={() => useCommand(c.name)} />,
+        ),
+        <Text size="caption" wrap="wrap" maxLines={isOpen ? undefined : 2}>
+          {isOpen ? c.description : short}
+        </Text>,
+        (said !== '' || hasMore) && (
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
+            {said !== '' ? detail(said) : <Box />}
+            <Box flexDirection="row" gap={1} alignItems="center" flexShrink={0}>
+              {hasMore && <Button key={`row-cmd-${c.name}`} plain dimColor label={isOpen ? 'Less' : 'More'} onPress={() => flip('expanded', `cmd-${c.name}`)} />}
+              {switchable.has(c.name) && (
+                <Button
+                  key={`off-${c.name}`}
+                  plain
+                  label={said === 'Runs only when you type it' ? 'Turn on' : 'Turn off'}
+                  onPress={() => switchSkills([c.name], said !== 'Runs only when you type it')}
+                />
+              )}
+            </Box>
+          </Box>
+        ),
+      ])
+    }
+    const commandsTab = (
+      <Box flexDirection="column" gap={GAP.section}>
+        <Box flexDirection="column" gap={GAP.block}>
+          <Input key="filter" placeholder="Find a command" submitLabel="Find" onInput={value => void update($, filter, () => value)} onSubmit={value => void update($, filter, () => value)} />
+          <Box flexDirection="row" flexWrap="wrap" gap={1}>
+            {SHOWS.map(([id, label, test]) => {
+              const n = id === 'all' ? cmds.length : cmds.filter(test).length
+              return <Button key={`show-${id}`} variant={showing === id ? 'primary' : 'secondary'} label={`${label} ${n}`} onPress={() => update($, showAtom, () => id)} />
+            })}
+          </Box>
         </Box>
+        {showing === 'never' &&
+          neverMine.length > 0 &&
+          card([
+            <Text size="caption" wrap="wrap">
+              {`${plural(neverMine.length, 'skill')} of your own load into every chat, but you've never used them. Turning one off frees that room. You can still type it any time, and turn it back on here.`}
+            </Text>,
+            <Box flexDirection="row" gap={1}>
+              <Button
+                key="off-never"
+                variant={isConfirming ? 'primary' : 'secondary'}
+                label={isConfirming ? `Yes, turn off ${neverMine.length}` : `Turn off all ${neverMine.length}`}
+                onPress={() => (isConfirming ? switchSkills(neverMine, true) : flip('expanded', 'confirm-never'))}
+              />
+              {isConfirming && <Button key="off-never-cancel" plain label="Cancel" onPress={() => flip('expanded', 'confirm-never')} />}
+            </Box>,
+          ])}
+        {shownGroups.length === 0 &&
+          detail(words.length > 0 ? `Nothing called "${needle.trim()}". Try another word.` : showing !== 'all' ? 'None here. Nice.' : 'Loading your commands…')}
+        {shownGroups.map(([src, items]) => (
+          <Box flexDirection="column" gap={GAP.block}>
+            {groupLabel(`${SOURCE[src]} · ${items.length}`)}
+            {capped(`group-${src}`, items, commandCard, words.length > 0 || showing !== 'all' ? 20 : CAP)}
+          </Box>
+        ))}
+      </Box>
+    )
+
+    const pluginsTab = (
+      <Box flexDirection="column" gap={GAP.block}>
+        {unapplied.length > 0 && (
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1} backgroundColor={tint} paddingX={1}>
+            <Text size="caption" color="warning">
+              {plural(unapplied.length, 'change')} waiting
+            </Text>
+            <Button key="apply-plugins" variant="primary" label="Apply now" onPress={applyPlugins} />
+          </Box>
+        )}
+        {chosenPlugins.length === 0 && detail('No plugins yet. Browse some with /plugin.')}
+        {chosenPlugins.map(pl => {
+          const isOnNow = isOn(pl)
+          const waiting = unapplied.includes(pl)
+          const [state, tone] = waiting ? [isOnNow ? 'On after apply' : 'Off after apply', 'warning' as const] : (PLUGIN_STATE[pl.state] ?? [pl.state, undefined])
+          const n = s.pluginSkills[pl.name]
+          const isSelf = pl.name === 'skill-finder-band'
+          return card([
+            titleLine(
+              <Text mono weight="semibold" bold wrap="truncate-end" dimColor={!isOnNow}>{pl.name}</Text>,
+              pill(state, waiting ? tone : tone === 'error' ? 'error' : isOnNow ? 'success' : undefined),
+            ),
+            detail(isSelf ? 'This panel. It stays on.' : `${n ? `Adds ${plural(n, 'skill')} · ` : ''}${WHERE[pl.scope] ?? pl.scope}`),
+            !isSelf && (
+              <Box flexDirection="row" gap={1} alignItems="center">
+                <Button key={`switch-${pl.name}`} variant="secondary" label={isOnNow ? 'Turn off' : 'Turn on'} onPress={() => switchPlugin(pl.name, !isOnNow)} />
+                {shareIdFor('', pl.name) && <Button key={`share-pl-${pl.name}`} plain label="Add to this project" onPress={() => share(shareIdFor('', pl.name)!)} />}
+              </Box>
+            ),
+          ])
+        })}
+        {builtinPlugins > 0 && detail(`+ ${builtinPlugins} built into Claude Code. You can ignore these.`)}
+      </Box>
+    )
+
+    const appRow = (sv: (typeof svc)[number]) => {
+      const [state, tone, fix] = SERVER_STATE[sv.state] ?? [sv.state, undefined, '']
+      return card([
+        titleLine([appIcon(sv.label), <Text weight="semibold" bold>{sv.label}</Text>], pill(state, tone)),
+        fix ? <Text size="caption" color="warning" wrap="wrap">{`To fix, ${fix}`}</Text> : detail(`From ${sv.from}`),
+      ])
+    }
+    const appsTab = (
+      <Box flexDirection="column" gap={GAP.block}>
+        {needsYou.map(appRow)}
+        {working.map(appRow)}
+        {needsYou.length + working.length === 0 && detail('None yet. Plugins often bring some.')}
+        {internal > 0 && detail(`+ ${internal} run by Claude Code itself. You can ignore these.`)}
+      </Box>
+    )
+
+    return (
+      <Box flexDirection="column" gap={GAP.section}>
+        {pending !== '' && (
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1} backgroundColor={tint} paddingX={1}>
+            <Text size="caption" color="suggestion">
+              Update ready (v{pending})
+            </Text>
+            <Button key="reload" variant="primary" label="Copy /reload-plugins" onPress={() => copyCommand('reload-plugins')} />
+          </Box>
+        )}
+
+        {/* Where you are */}
+        <Box flexDirection="row" justifyContent="space-between" alignItems="flex-start" gap={1}>
+          <Box flexDirection="column" flexShrink={1} gap={GAP.tight}>
+            <Text size="title" weight="bold" bold wrap="truncate-end">
+              {s.dir}
+            </Text>
+            {projectLine !== '' && detail(projectLine)}
+          </Box>
+        </Box>
+
+        {tabBar}
+        {tab === 'home' && homeTab}
+        {tab === 'commands' && commandsTab}
+        {tab === 'plugins' && (plugins !== undefined ? pluginsTab : detail('Loading your plugins…'))}
+        {tab === 'apps' && (servers !== undefined ? appsTab : detail('Loading your apps…'))}
 
         {footer}
       </Box>

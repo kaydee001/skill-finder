@@ -1,22 +1,16 @@
 # skill-finder-band
 
-A side panel for Claude Code that shows what you have installed and what fits the project you're in. It's written for people who don't know Claude Code's internals.
+The Claude Code plugin behind [Skill Finder](../../README.md): the tip card above the chat box and the side panel.
 
-- **Search box**: type what you want to do ("fix a bug", "clean up docs"). Matching slash commands appear as you type; click one to copy it, or press Find and Claude looks deeper.
-- **Your setup**: how many skills, plugins and apps you have, how much they weigh on every chat (Light / Medium / Heavy), and short tags for what could be tidied, with a **Clean up** button.
-- **Recommended for this project**: one card per pick, saying what it does and why it fits here. It covers skills you already have and plugins worth adding.
-- **Slash commands, Plugins, Connected apps**: lists you open one at a time. Plugins have on/off switches, and apps show whether they need you (for example "Needs sign-in").
-- **✎ Write brief**: Claude reads the project and writes `PROJECT_BRIEF.md`, a one-page plain-language summary.
+- **Tip card**: as you type, up to 3 matching commands appear above the chat box. Press one to put it in front of your message; **Hide** closes it for that message.
+- **Side panel** (`/skill-finder-panel`), in four tabs:
+  - **For you**: what this project recommends, how heavy your setup is, picks for this project with **Use it** and **Add to this project**, and the commands you use most.
+  - **Commands**: every command with what it does and how often you use it. Filter by **Never used** or **Only when typed**, and turn your own skills off or on.
+  - **Plugins**: switch plugins on and off, then **Apply now**.
+  - **Apps**: connected apps, their status, and the fix when one needs you.
 
-Show or hide it with `/skill-finder-panel`, `/skill-finder-panel on` or `/skill-finder-panel off`. Hiding is remembered.
+The panel opens by itself only the first time, or when the project recommends plugins you don't have. `/skill-finder-panel on` keeps it open in every chat; `/skill-finder-panel off` or its close mark hides it.
 
-## Install
-
-Needs Python 3, and the skill-finder skill copied into `~/.claude/skills/skill-finder` (from the `skill-finder` folder of this repo). Then, in Claude Code:
-
-```
-/plugin marketplace add kaydee001/skill-finder
-/plugin install skill-finder-band@skill-finder
-```
+The skill-finder skill ships inside this plugin (`skills/skill-finder`). Install steps are in the [main README](../../README.md#install). Tests: `claude plugin test plugins/skill-finder-band`.
 
 App logos come from [Simple Icons](https://simpleicons.org) (CC0 1.0). They are their owners' trademarks, shown only to name each app.

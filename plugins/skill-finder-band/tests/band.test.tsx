@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 import type { CommandInfo, On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
 
-import { appColor, health, load, logoSvg, recommend, serviceName, suggest } from '../hooks/register'
+import { appColor, health, load, logoSvg, recommend, serviceName, suggest, tipsFor } from '../hooks/register'
 
 const PANE = {
   plugin: 'skill-finder-band',
@@ -35,6 +35,7 @@ const STATS = {
   brief: { file: 'PROJECT_BRIEF.md', exists: false },
   suggest: [['shipcheck', 'App Store rejection-risk checker for Expo apps.', 'Made for Expo projects like this one']],
   pluginKeys: { engineering: 'engineering@synced', unslop: 'unslop@heydamir' },
+  canSwitch: ['/animate-expo', '/review-animations'],
   skillList: [
     ['/animate-expo', 'Build animations in React Native and Expo.', 'user', false, 0, null],
     ['/review-animations', 'Reviews animation code.', 'user', true, 0, null],
@@ -117,21 +118,21 @@ test('after a scan it shows the project, what fits, what to add and a plain verd
     expect((await ui.find({ type: 'Text', text: /React Native · Expo/ }))?.text).toBeTruthy()
     expect((await ui.find({ type: 'Text', text: /\/animate-expo/ }))?.text).toBeTruthy()
     expect((await ui.find({ type: 'Text', text: /shipcheck/ }))?.text).toBeTruthy()
-    expect((await ui.find({ type: 'Text', text: /Could be trimmed/ }))?.text).toBeTruthy()
-    expect((await ui.find({ type: 'Text', text: /● \d+ look alike/ }))?.text).toBeTruthy()
+    expect((await ui.find({ type: 'Button', text: /^Ask Claude to help tidy$/ }))?.text).toBeTruthy()
+    expect((await ui.find({ type: 'Text', text: /could be tidied/ }))?.text).toBeTruthy()
     await ui.unmount()
   }
 })
 
-test('a lean setup with no issues reads "Looks good"', async ($, on) => {
+test('a lean setup with no issues reads "all tidy"', async ($, on) => {
   world(on, { ...STATS, overlaps: 0, overlapPairs: [], offTopic: [], offTopicCount: 0, offTopicTokens: 0, neverUsed: [], neverUsedCount: 0, neverUsedTokens: 0, tokens: 3000 })
   const ui = await scanned($)
-  expect((await ui.find({ type: 'Text', text: /Looks good/ }))?.text).toBeTruthy()
+  expect((await ui.find({ type: 'Text', text: /Nothing to tidy/ }))?.text).toBeTruthy()
   await ui.unmount()
 })
 
 test('an empty folder says so instead of listing fits', async ($, on) => {
-  world(on, { ...STATS, hasProject: false, fits: [], fitsCount: 0 })
+  world(on, { ...STATS, hasProject: false, fits: [], fitsCount: 0, suggest: [] })
   const ui = await scanned($)
   expect((await ui.find({ type: 'Text', text: /Open a project folder/ }))?.text).toBeTruthy()
   await ui.unmount()
@@ -142,7 +143,7 @@ test('Write project brief asks Claude to write it, as the person', async ($, on)
   const sent = prompts(on)
   const ui = await scanned($)
   await ui.press({ key: 'brief' })
-  expect(sent[0]).toContain('/skill-finder brief')
+  expect(sent[0]).toContain('skill-finder skill in brief mode')
   await ui.unmount()
 })
 
@@ -158,36 +159,39 @@ test('typing a task asks Claude to find the best skill for it', async ($, on) =>
   const sent = prompts(on)
   const ui = await scanned($)
   await ui.input({ key: 'ask', text: '  clean up my tests ' })
-  expect(sent[0]).toBe('Use /skill-finder to find the best skill for this: clean up my tests')
+  expect(sent[0]).toBe('Use the skill-finder skill to find the best skill for this: clean up my tests')
   await ui.unmount()
 })
 
-test('folded sections open to list commands, plugins and services in plain words', async ($, on) => {
+test('tabs list commands, plugins and apps in plain words', async ($, on) => {
   world(on)
   const ui = await scanned($)
   expect(await ui.find({ type: 'Text', text: /Needs sign-in/ })).toBeUndefined()
 
-  await ui.press({ key: 'fold-commands' })
-  expect((await ui.find({ type: 'Text', text: /Built into Claude Code \(3\)/ }))?.text).toBeTruthy()
+  await ui.press({ key: 'tab-commands' })
+  expect((await ui.find({ type: 'Text', text: /^Built into Claude Code · 3$/ }))?.text).toBeTruthy()
   expect((await ui.find({ type: 'Text', text: /^\/compact$/ }))?.text).toBeTruthy()
-  expect(await ui.find({ type: 'Text', text: /Clear conversation history/ })).toBeUndefined() // details wait for a press
-  await ui.press({ key: 'row-cmd-compact' })
-  expect((await ui.find({ type: 'Text', text: /Clear conversation history/ }))?.text).toBeTruthy()
-  expect((await ui.find({ type: 'Text', text: /^only when typed$/ }))?.text).toBeTruthy()
-  expect((await ui.find({ type: 'Text', text: /^never used$/ }))?.text).toBeTruthy()
-  expect((await ui.find({ type: 'Text', text: /^● used 7× · 2 days ago$/ }))?.text).toBeTruthy()
+  expect((await ui.find({ type: 'Text', text: /^Clear conversation history/ }))?.text).toBeTruthy() // what it does shows without a press
+  expect((await ui.find({ type: 'Text', text: /^Runs only when you type it$/ }))?.text).toBeTruthy()
+  expect((await ui.find({ type: 'Text', text: /^Never used$/ }))?.text).toBeTruthy()
+  expect((await ui.find({ type: 'Text', text: /^Used 7× · last 2 days ago$/ }))?.text).toBeTruthy()
+  await ui.input({ key: 'filter', text: 'debug' })
+  expect((await ui.find({ type: 'Text', text: /^\/engineering:debug$/ }))?.text).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^\/compact$/ })).toBeUndefined()
+  await ui.input({ key: 'filter', text: 'zzz' })
+  expect((await ui.find({ type: 'Text', text: /Nothing called "zzz"/ }))?.text).toBeTruthy()
+  await ui.input({ key: 'filter', text: '' })
 
-  await ui.press({ key: 'fold-plugins' })
-  expect((await ui.find({ type: 'Text', text: /^● On$/ }))?.text).toBeTruthy()
-  await ui.press({ key: 'row-pl-engineering' })
-  expect((await ui.find({ type: 'Text', text: /^10 skills · From your Claude account$/ }))?.text).toBeTruthy()
+  await ui.press({ key: 'tab-plugins' })
+  expect((await ui.find({ type: 'Text', text: /^On$/ }))?.text).toBeTruthy()
+  expect((await ui.find({ type: 'Text', text: /^Adds 10 skills · From your Claude account$/ }))?.text).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /cc-plugin-telemetry/ })).toBeUndefined()
   expect((await ui.find({ type: 'Text', text: /\+ 1 built into Claude Code/ }))?.text).toBeTruthy()
 
-  expect((await ui.find({ type: 'Text', text: /● 1 needs you/ }))?.text).toBeTruthy()
-  await ui.press({ key: 'fold-services' })
+  expect((await ui.find({ type: 'Button', text: /^Apps · 1 to fix$/ }))?.text).toBeTruthy()
+  await ui.press({ key: 'tab-apps' })
   expect((await ui.find({ type: 'Text', text: /^Slack$/ }))?.text).toBeTruthy()
-  expect((await ui.find({ type: 'Text', text: /^● Needs sign-in$/ }))?.text).toBeTruthy()
+  expect((await ui.find({ type: 'Text', text: /^Needs sign-in$/ }))?.text).toBeTruthy()
   expect((await ui.find({ type: 'Text', text: /^To fix, type \/mcp and pick it$/ }))?.text).toBeTruthy()
   expect((await ui.find({ type: 'Text', text: /^Google Drive$/ }))?.text).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /claude-vscode/ })).toBeUndefined()
@@ -218,7 +222,7 @@ test('/skill-finder-panel off closes the pane and remembers it', async ($, on) =
   })
   await $.command.run({ command: 'skill-finder-panel', args: 'off' } as never) // the kit's input also wants origin fields the engine stamps
   expect(closed).toContain('skill-finder')
-  expect(stored.panelHidden).toBe(true)
+  expect(stored.panelPinned).toBe(false)
 })
 
 test('suggest understands everyday words', () => {
@@ -230,19 +234,19 @@ test('suggest understands everyday words', () => {
   expect(names('bake a cake')).toEqual([])
 })
 
-test('typing shows matching commands at once, and a press copies one', async ($, on) => {
+test('typing shows matching commands at once, and a press puts one in the chat box', async ($, on) => {
   world(on)
   const copied: string[] = []
-  on('ui.copy', (_, e) => {
+  on('prompt.fill', (_, e) => {
     copied.push(e.text)
-    return { value: { isCopied: true } }
+    return { isFilled: true }
   })
   on('ui.toast', () => ({ value: undefined }))
   const ui = await scanned($)
   expect(await ui.find({ type: 'Text', text: /Click to copy/ })).toBeUndefined()
   await ui.input({ key: 'ask', text: 'fix a bug', kind: 'change' })
   await ui.press({ key: 'hint-engineering:debug' })
-  expect(copied).toContain('/engineering:debug')
+  expect(copied).toContain('/engineering:debug ')
   await ui.input({ key: 'ask', text: 'bake a cake', kind: 'change' })
   expect((await ui.find({ type: 'Text', text: /No direct match/ }))?.text).toBeTruthy()
   await ui.unmount()
@@ -275,10 +279,12 @@ test('recommendation cards say what it does and why it fits, and skip what this 
     return { value: { isCopied: true } }
   })
   const ui = await scanned($)
-  expect((await ui.find({ type: 'Text', text: /Made for Expo, which this project uses/ }))?.text).toBeTruthy()
-  expect((await ui.find({ type: 'Text', text: /Listed in your project brief: tidy the code/ }))?.text).toBeTruthy()
+  expect((await ui.find({ type: 'Text', text: /^For Expo$/ }))?.text).toBeTruthy()
+  expect((await ui.find({ type: 'Text', text: /^Build animations in React Native and Expo$/ }))?.text).toBeTruthy()
+  expect((await ui.find({ type: 'Text', text: /^In your brief$/ }))?.text).toBeTruthy()
+  expect((await ui.find({ type: 'Text', text: /^Tidy the code$/ }))?.text).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /\/not-here/ })).toBeUndefined()
-  expect((await ui.find({ type: 'Text', text: /\+ Plugin to add/ }))?.text).toBeTruthy()
+  expect((await ui.find({ type: 'Text', text: /^Plugin to add$/ }))?.text).toBeTruthy()
   await ui.press({ key: 'use-shipcheck' })
   expect(copied).toContain('/plugin install shipcheck')
   await ui.unmount()
@@ -297,19 +303,21 @@ test('a recommendation opens to its full description when its name is pressed', 
   world(on, { ...STATS, fits: [['/long-one', long, 'Made for Expo, which this project uses']] })
   const ui = await scanned($)
   expect(await ui.find({ type: 'Text', text: long })).toBeUndefined()
-  await ui.press({ key: 'row-rec-long-one' })
+  await ui.press({ key: 'does-long-one' })
   expect((await ui.find({ type: 'Text', text: long }))?.text).toBe(long)
   await ui.unmount()
 })
 
-test('opening one list closes the others', async ($, on) => {
+test('one tab shows at a time', async ($, on) => {
   world(on)
   const ui = await scanned($)
-  await ui.press({ key: 'fold-commands' })
-  expect((await ui.find({ type: 'Text', text: /^\/compact$/ }))?.text).toBeTruthy()
-  await ui.press({ key: 'fold-plugins' })
   expect(await ui.find({ type: 'Text', text: /^\/compact$/ })).toBeUndefined()
-  await ui.press({ key: 'close-plugins' })
+  await ui.press({ key: 'tab-commands' })
+  expect((await ui.find({ type: 'Text', text: /^\/compact$/ }))?.text).toBeTruthy()
+  await ui.press({ key: 'tab-plugins' })
+  expect(await ui.find({ type: 'Text', text: /^\/compact$/ })).toBeUndefined()
+  expect((await ui.find({ type: 'Button', text: /Turn off/ }))?.text).toBeTruthy()
+  await ui.press({ key: 'tab-home' })
   expect(await ui.find({ type: 'Button', text: /Turn off/ })).toBeUndefined()
   await ui.unmount()
 })
@@ -322,7 +330,7 @@ test('a plugin switch runs /plugin with its full id, then offers to apply', asyn
     return { text: '' }
   })
   const ui = await scanned($)
-  await ui.press({ key: 'fold-plugins' })
+  await ui.press({ key: 'tab-plugins' })
   await ui.press({ key: 'switch-engineering' })
   expect(ran).toContain('plugin disable engineering@synced')
   expect((await ui.find({ type: 'Text', text: /Off after apply/ }))?.text).toBeTruthy()
@@ -335,10 +343,10 @@ test('after a reload no plugin switch stays waiting', async ($, on) => {
   world(on)
   on('command.run', () => ({ text: '' }))
   on('session.start', () => ({ cwd: '/' }) as never)
-  on('command.register', () => ({ value: { command: 'skill-finder-panel', dispose: () => {} } }))
+  on('command.register', () => ({ value: { command: 'skill-finder-panel' } }))
   on('store.get', () => ({ value: true }))
   const ui = await scanned($)
-  await ui.press({ key: 'fold-plugins' })
+  await ui.press({ key: 'tab-plugins' })
   await ui.press({ key: 'switch-engineering' })
   expect((await ui.find({ type: 'Text', text: /Off after apply/ }))?.text).toBeTruthy()
   await $.session.start({ source: 'resume', cwd: '/' } as never) // what /reload-plugins does to a plugin
@@ -355,7 +363,7 @@ test('a switch the command refuses falls back to copying it', async ($, on) => {
     return { value: { isCopied: true } }
   })
   const ui = await scanned($)
-  await ui.press({ key: 'fold-plugins' })
+  await ui.press({ key: 'tab-plugins' })
   await ui.press({ key: 'switch-unslop' })
   expect(copied).toContain('/plugin enable unslop@heydamir')
   expect(await ui.find({ type: 'Text', text: /after apply/ })).toBeUndefined()
@@ -365,13 +373,105 @@ test('a switch the command refuses falls back to copying it', async ($, on) => {
 test('connected apps show their real logo where the surface draws SVG, and a letter tile in the terminal', async ($, on) => {
   world(on)
   const desk = await scanned($, 'desktop')
-  await desk.press({ key: 'fold-services' })
+  await desk.press({ key: 'tab-apps' })
   expect(await desk.find({ type: 'Svg', alt: 'Slack logo' } as never)).toBeTruthy()
   await desk.unmount()
-  const term = await scanned($, 'terminal') // the apps list is still open: which lists are open is shared state
+  const term = await scanned($, 'terminal') // the Apps tab is still showing: the tab is shared state
   expect(await term.find({ type: 'Svg' } as never)).toBeUndefined()
   expect((await term.find({ type: 'Text', text: /^S$/ }))?.text).toBe('S')
   await term.unmount()
   expect(logoSvg('Slack')).toContain('fill="#4a154b"')
   expect(logoSvg('Some New App')).toBeUndefined()
 })
+
+test('the floating tip card picks commands from the draft and stays quiet when it should', () => {
+  const list = COMMANDS as never
+  expect(tipsFor('help me debug this crash', list).map(c => c.name)).toContain('engineering:debug')
+  expect(tipsFor('debug', list)).toEqual([]) // too short to guess
+  expect(tipsFor('/compact now', list)).toEqual([]) // already a command
+  expect(tipsFor('help me debug this crash please', list, 'help me debug')).toEqual([]) // closed for this draft
+})
+
+test('the Commands tab filters to never used, and turns skills off after a confirm', async ($, on) => {
+  const runs: string[] = []
+  on('session.cwd', () => ({ value: '/' }))
+  on('command.list', () => ({ value: COMMANDS }))
+  on('process.run', (_, e) => {
+    const code = e.argv[2] ?? ''
+    runs.push(code)
+    const out = code.includes('"manual"') ? { done: ['/animate-expo'], skipped: [] } : STATS
+    return { value: { exitCode: 0, stdout: JSON.stringify(out), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('state.get', { plugin: 'engine', key: 'servers' }, () => ({ value: { value: ENGINE.servers, version: 1 } }))
+  on('state.get', { plugin: 'engine', key: 'plugins' }, () => ({ value: { value: ENGINE.plugins, version: 1 } }))
+  const toasts: string[] = []
+  on('ui.toast', (_, e) => {
+    toasts.push(String(e.text))
+    return { value: undefined }
+  })
+  const ui = await scanned($)
+  await ui.press({ key: 'tab-commands' })
+  await ui.press({ key: 'show-never' })
+  expect((await ui.find({ type: 'Text', text: /^\/animate-expo$/ }))?.text).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^\/compact$/ })).toBeUndefined() // built-ins have no use count
+  expect(await ui.find({ type: 'Text', text: /^\/review-animations$/ })).toBeUndefined() // already only when typed
+  await ui.press({ key: 'off-never' })
+  expect(runs.some(r => r.includes('"manual"'))).toBe(false) // the first press only asks
+  expect((await ui.find({ type: 'Button', text: /^Yes, turn off 1$/ }))?.text).toBeTruthy()
+  await ui.press({ key: 'off-never' })
+  expect(runs.find(r => r.includes('"manual"'))).toContain('["manual","off","/animate-expo"]')
+  expect(toasts.join(' | ')).toContain('Turned off /animate-expo')
+  await ui.press({ key: 'show-manual' })
+  expect((await ui.find({ type: 'Button', text: /^Turn on$/ }))?.text).toBeTruthy()
+  await ui.unmount()
+})
+
+test('the project\'s recommended plugins show first, and picks can be added to the project', async ($, on) => {
+  const runs: string[] = []
+  const stats = { ...STATS, projectWants: [['shipcheck@claude-plugins-official', false], ['engineering@synced', true]] }
+  on('session.cwd', () => ({ value: '/' }))
+  on('command.list', () => ({ value: COMMANDS }))
+  on('process.run', (_, e) => {
+    const code = e.argv[2] ?? ''
+    runs.push(code)
+    const out = code.includes('"share"') ? { done: true, message: 'Copied /animate-expo into this project.' } : stats
+    return { value: { exitCode: 0, stdout: JSON.stringify(out), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('state.get', { plugin: 'engine', key: 'servers' }, () => ({ value: { value: ENGINE.servers, version: 1 } }))
+  on('state.get', { plugin: 'engine', key: 'plugins' }, () => ({ value: { value: ENGINE.plugins, version: 1 } }))
+  const ran: string[] = []
+  on('command.run', (_, e) => {
+    ran.push(`${e.command} ${e.args ?? ''}`)
+    return { text: '' }
+  })
+  on('ui.toast', () => ({ value: undefined }))
+  const ui = await scanned($)
+  expect((await ui.find({ type: 'Text', text: /^This project recommends$/ }))?.text).toBeTruthy()
+  await ui.press({ key: 'install-shipcheck@claude-plugins-official' })
+  expect(ran).toContain('plugin install shipcheck@claude-plugins-official')
+  await ui.press({ key: 'share-animate-expo' })
+  expect(runs.find(r => r.includes('"share"'))).toContain('["share","/animate-expo"]')
+  expect(await ui.find({ type: 'Button', key: 'share-simplify' } as never)).toBeUndefined() // built-in: nothing to share
+  await ui.unmount()
+})
+
+for (const [why, store, opens] of [
+  ['the first time ever', {}, true],
+  ['when pinned with /skill-finder-panel on', { panelSeen: true, panelPinned: true }, true],
+  ['not otherwise', { panelSeen: true, panelPinned: false }, false],
+] as const) {
+  test(`the panel opens by itself ${why}`, async ($, on) => {
+    world(on)
+    on('session.start', () => ({ cwd: '/' }) as never)
+    on('command.register', () => ({ value: { command: 'skill-finder-panel' } }))
+    on('store.get', (_, e) => ({ value: (store as Record<string, unknown>)[e.key] }))
+    on('store.set', () => ({ value: undefined }))
+    const opened: string[] = []
+    on('ui.open', (_, e) => {
+      opened.push(e.id)
+      return { value: { isPlaced: true } }
+    })
+    await $.session.start({ source: 'startup', cwd: '/' } as never)
+    expect(opened.includes('skill-finder')).toBe(opens)
+  })
+}

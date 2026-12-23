@@ -7,7 +7,7 @@ Usage:
   sf.py catalog <kw...>  uninstalled plugins from the local marketplace cache matching keywords
   sf.py selftest
 """
-import json, os, re, sys
+import json, os, re, shutil, sys, time
 from collections import Counter
 from pathlib import Path
 
@@ -127,7 +127,8 @@ def inventory():
             n = plugin_name(root)
             if f"{n}@synced" not in off:
                 rows += scan_root(root, f"plugin:{n}", n + ":")
-    return rows
+    # one entry per command: a skill both you and this project have (say, after "Add to this project") is one skill, the project's
+    return list({r["command"]: r for r in rows}.values())
 
 
 # ---------- overlaps ----------
@@ -206,8 +207,92 @@ def table(rows):
         print(f"| {r['command']} | {r['kind']} | {r['scope']} | {r['listing_tokens']} | {r['body_tokens']} | {cell(r['description'], 110)} |")
 
 
+# ---------- turning a skill's auto-loading off and on ----------
+def with_manual(text, manual):
+    """The SKILL.md text with `disable-model-invocation: true` set (manual) or removed; line endings kept."""
+    m = re.match(r"^(---(\r?\n))(.*?)(\r?\n---)", text, re.S)
+    nl = m.group(2) if m else "\n"
+    if not m:
+        return f"---{nl}disable-model-invocation: true{nl}---{nl}{text}" if manual else text
+    body = re.sub(r"^disable-model-invocation:.*(\r?\n|$)", "", m.group(3), flags=re.M).rstrip("\r\n")
+    if manual:
+        body += f"{nl}disable-model-invocation: true"
+    return m.group(1) + body + m.group(4) + text[m.end():]
+
+
+def set_manual(commands, manual):
+    """Only your own and this project's skills: plugin and account skills are replaced on every update.
+    Each SKILL.md is backed up once a day before it changes."""
+    mine = {r["command"]: r for r in inventory() if r["scope"] in ("user", "project") and r["kind"].startswith("skill")}
+    done, skipped = [], []
+    for c in commands:
+        r = mine.get(c)
+        if r is None:
+            skipped.append(c)
+            continue
+        f = Path(r["path"])
+        old = f.read_bytes().decode("utf-8")
+        new = with_manual(old, manual)
+        if new != old:
+            backup = HOME / "skill-finder-backups" / time.strftime("%Y-%m-%d") / f.parent.name / "SKILL.md"
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            if not backup.exists():
+                backup.write_bytes(old.encode("utf-8"))
+            f.write_bytes(new.encode("utf-8"))
+        done.append(c)
+    return {"done": done, "skipped": skipped}
+
+
+# ---------- what this project recommends ----------
+# Claude Code's own format: a repo's .claude/settings.json lists plugins under enabledPlugins and where to get
+# them under extraKnownMarketplaces; teammates who trust the folder are told to install them.
+def project_settings():
+    try:
+        return json.loads(read(CWD / ".claude" / "settings.json") or "{}")
+    except ValueError:
+        return None  # broken file: never overwrite it
+
+
+def project_wants():
+    """[[name@marketplace, you have it]] for every plugin this repo turns on."""
+    have = installed_plugins()
+    return [[k, k.split("@")[0] in have] for k, v in ((project_settings() or {}).get("enabledPlugins") or {}).items() if v]
+
+
+def add_to_project(item):
+    """'/skill' copies one of your own skills into .claude/skills; 'name@marketplace' lists a plugin in .claude/settings.json."""
+    if item.startswith("/"):
+        row = next((r for r in inventory() if r["command"] == item and r["scope"] == "user" and r["kind"].startswith("skill")), None)
+        if row is None:
+            return {"done": False, "message": f"Only your own skills can be added, and {item} isn't one."}
+        src = Path(row["path"]).parent
+        dest = CWD / ".claude" / "skills" / src.name
+        if dest.exists():
+            return {"done": False, "message": f"This project already has a skill folder called {src.name}."}
+        shutil.copytree(src, dest)
+        return {"done": True, "message": f"Copied {item} into this project's .claude/skills. Commit it so teammates get it too."}
+    name, _, mkt = item.partition("@")
+    if not mkt or mkt == "synced":
+        return {"done": False, "message": f"{name} comes with your Claude account, so teammates get it from theirs."}
+    settings = project_settings()
+    if settings is None:
+        return {"done": False, "message": "This project's .claude/settings.json has a mistake in it, so it was left alone."}
+    settings.setdefault("enabledPlugins", {})[item] = True
+    known = json.loads(read(HOME / "plugins" / "known_marketplaces.json") or "{}")
+    if mkt != "claude-plugins-official" and mkt in known and "source" in known[mkt]:
+        settings.setdefault("extraKnownMarketplaces", {})[mkt] = {"source": known[mkt]["source"]}
+    f = CWD / ".claude" / "settings.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+    return {"done": True, "message": f"Added {name} to this project's settings. Commit .claude/settings.json: teammates with Skill Finder see it in their panel, and Claude Code may ask them too."}
+
+
 def main(argv):
     cmd = argv[0] if argv else "all"
+    if cmd == "share":  # sf.py share /skill | name@marketplace
+        return print(json.dumps(add_to_project(argv[1])))
+    if cmd == "manual":  # sf.py manual off|on /skill ...
+        return print(json.dumps(set_manual(argv[2:], argv[1] == "off")))
     if cmd == "selftest":
         return selftest()
     if cmd == "catalog":
@@ -393,7 +478,10 @@ def stats():
             off.append(r)  # only user-scope skills: those are the ones you can move to another project
     # The most specific framework names the reason: "React Native", not the "React" it is built on.
     fw_words = sorted(pj["frameworks"], key=lambda f: f in ("react", "next", "vue", "express"))
-    picks = rank(list({r["command"]: r for r in rows}.values()), brief, project_kinds(CWD), fw_words, mine)
+    folder_kinds = project_kinds(CWD)
+    picks = rank(list({r["command"]: r for r in rows}.values()), brief, folder_kinds, fw_words, mine)
+    # A folder known only by what it holds (a plugin, a skill) is still a project: say so instead of "no project files".
+    kind_line = " · ".join(sorted(("Claude Code plugin" if "plugin" in k else "Claude Code skill") for k in folder_kinds))
     # Suggest only reviewed plugins that name this project's frameworks (or, failing that, its stacks).
     # Readable names make better search words: "react native" not "react", "next.js" not "next".
     pretty = [n for n in pretty_project(pj).split(" · ") if n]
@@ -412,14 +500,17 @@ def stats():
     use_of = lambda r: used.get(r["command"][1:]) or used.get(r["name"]) or (0, None)
     never_all = [r for r in unique if use_of(r)[0] == 0 and r["kind"] == "skill"]
     never = [r for r in never_all if r["scope"] != "synced"]  # account skills can't be removed from here
-    return {"project": pretty_project(pj) or " + ".join(pj["langs"]) or "No project files found here", "dir": pj["dir"],
+    return {"project": pretty_project(pj) or " + ".join(pj["langs"]) or kind_line or "No project files found here", "dir": pj["dir"],
             "items": len(rows), "skills": kinds["skill"], "manual": kinds["skill (manual)"], "commands": kinds["command"],
             "tokens": sum(r["listing_tokens"] for r in rows),
             "heaviest": [[r["command"], r["listing_tokens"]] for r in top],
             "overlaps": len(ov), "overlapPairs": [f"{a['command']} ~ {b['command']}" for a, b, _, _ in ov[:5]],
-            "hasProject": bool(pj["manifests"] or brief),
+            "hasProject": bool(pj["manifests"] or brief or folder_kinds),
             "brief": {"file": BRIEF, "exists": bool(brief)},
             "suggest": suggest,
+            # skills the panel may turn off and on: your own and this project's (plugin and account skills are replaced on update)
+            "projectWants": project_wants(),
+            "canSwitch": [r["command"] for r in unique if r["scope"] in ("user", "project") and r["kind"].startswith("skill")],
             "skillList": [[r["command"], short(r["description"], 60), r["scope"], r["kind"] == "skill (manual)", *use_of(r)] for r in unique],
             "neverUsed": [r["command"] for r in sorted(never, key=lambda r: -r["listing_tokens"])[:6]],
             "neverUsedCount": len(never), "neverUsedTokens": sum(r["listing_tokens"] for r in never),
@@ -504,6 +595,16 @@ def selftest():
     nx = [{"command": "/plan", "name": "plan", "kind": "skill", "description": "Decide the next step."}]
     assert rank(nx, "", set(), ["next"], {"web"}) == []  # "next" the word is not Next.js
     assert brief_picks("## Recommended Claude Code skills\n- `/a`: why a.\n## Next\n- `/b`") == [("/a", "why a")]
+    md = "---\r\nname: a\r\ndescription: b\r\n---\r\nbody"
+    off = with_manual(md, True)
+    assert off == "---\r\nname: a\r\ndescription: b\r\ndisable-model-invocation: true\r\n---\r\nbody", off
+    assert with_manual(off, True) == off and with_manual(off, False) == md
+    assert with_manual("---\nname: a\ndisable-model-invocation: true\n---\nx", False) == "---\nname: a\n---\nx"
+    assert set_manual(["/no-such-skill"], True) == {"done": [], "skipped": ["/no-such-skill"]}
+    assert add_to_project("/no-such-skill")["done"] is False and add_to_project("x@synced")["done"] is False
+    inv = inventory()
+    assert len({r["command"] for r in inv}) == len(inv), "a command was counted twice"
+    assert {"project", "fits", "hasProject", "projectWants"} <= set(stats()), "stats() must run end to end"  # the panel reads only this
     print("selftest ok")
 
 

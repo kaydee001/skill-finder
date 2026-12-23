@@ -1,11 +1,15 @@
 {
   "name": "skill-finder",
-  "owner": { "name": "kaydee001", "url": "https://github.com/kaydee001" },
+  "description": "Skill Finder: find the right Claude Code skill while you type, and keep your setup tidy.",
+  "owner": {
+    "name": "kaydee001",
+    "url": "https://github.com/kaydee001"
+  },
   "plugins": [
     {
       "name": "skill-finder-band",
       "source": "./plugins/skill-finder-band",
-      "description": "Skill Finder side panel: which of your skills, plugins and apps fit this project, which ones just take up room, and a one-click project brief."
+      "description": "Claude Code tells you which skill to use, while you type. Tips above the chat box, picks for this project, and a side panel to tidy your skills and plugins."
     }
   ]
 }
