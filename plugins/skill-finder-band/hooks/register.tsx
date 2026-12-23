@@ -2,6 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderChildren } from 'claude-code'
 
 import type { Cmd, Open, Panel, Stats, View } from '../types'
+import { LOGOS } from './logos'
 
 const PANE = 'skill-finder'
 const TITLE = 'Skill Finder'
@@ -168,18 +169,21 @@ export function suggest(text: string, list: Cmd[], max = 3): Cmd[] {
   return scored.filter(x => x.score > 0).sort((a, b) => b.score - a.score).slice(0, max).map(x => x.c)
 }
 
-const LONG = 90 // characters: about two lines of small text in a side panel
+// What a description says first; the trigger lists after it are for Claude, not for people.
+const firstSentence = (d: string) => d.split(/(?<=[.!?])\s/)[0] ?? d
 const CAP = 5 // rows a group shows before "Show all"
 
-// Brand-like colors for the apps people connect most; any other app gets a steady color from its name.
-const APP_COLORS: Record<string, string> = {
-  'google drive': '#1fa463', gmail: '#ea4335', 'google calendar': '#4285f4', slack: '#611f69', notion: '#37352f',
-  github: '#24292f', linear: '#5e6ad2', atlassian: '#0052cc', jira: '#0052cc', confluence: '#0052cc', datadog: '#632ca6',
-  pagerduty: '#06ac38', figma: '#a259ff', 'claude docs': '#d97757', expo: '#4630eb', asana: '#f06a6a', sentry: '#362d59',
+// Apps without a shipped logo get a steady color from their name.
+/** The app's real logo, white on its brand color in a rounded square, or undefined when we don't ship one. */
+export function logoSvg(label: string): string | undefined {
+  const logo = LOGOS[label.toLowerCase()]
+  if (!logo) return undefined
+  const [color, d] = logo
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="${color}"/><path transform="translate(5 5) scale(0.5833)" fill="#fff" d="${d}"/></svg>`
 }
 const PALETTE = ['#2f6fdf', '#1f9d74', '#b4572e', '#7a52c7', '#c23d6b', '#2b8a9e']
 export const appColor = (label: string) =>
-  APP_COLORS[label.toLowerCase()] ?? PALETTE[[...label].reduce((n, ch) => n + ch.charCodeAt(0), 0) % PALETTE.length]!
+  LOGOS[label.toLowerCase()]?.[0] ?? PALETTE[[...label].reduce((n, ch) => n + ch.charCodeAt(0), 0) % PALETTE.length]!
 
 export type Rec = { name: string; does: string; why: string; isInstalled: boolean }
 /** Installed picks the script found (dropping ones this session can't run), then plugins worth adding. */
@@ -278,7 +282,9 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text, Button, Input } = $.ui.resolve(e)
+    const els = $.ui.resolve(e)
+    const { Box, Text, Button, Input } = els
+    const Svg = e.surface !== 'terminal' && 'Svg' in els ? els.Svg : undefined // the terminal draws no Svg: it keeps the letter tile
     const p = await read($, panel)
     const folds = await read($, open)
     const cmds = await read($, commands)
@@ -309,21 +315,16 @@ export const register: Register = on => {
     )
     const flip = (k: 'expanded' | 'showAll', id: string) =>
       update($, view, v => ({ ...v, [k]: v[k].includes(id) ? v[k].filter(x => x !== id) : [...v[k], id] }))
-    // Two lines of a description, and the rest a press away: nothing stays cut off.
-    const more = (id: string, body: string) => {
-      const isOpen = v.expanded.includes(id)
-      return (
-        <Box flexDirection="column">
-          <Text size="caption" dimColor wrap="wrap" {...(isOpen ? {} : { maxLines: 2 })}>
-            {body}
-          </Text>
-          {body.length > LONG && <Button key={`more-${id}`} plain dimColor label={isOpen ? 'Show less' : 'Show more'} onPress={() => flip('expanded', id)} />}
-        </Box>
-      )
-    }
+    // Room to breathe: sections far apart, rows clearly apart, a label and its detail close together.
+    const GAP = { section: isTerminal ? 1 : 'xl', block: isTerminal ? 1 : 'md', tight: isTerminal ? 0 : 'xs' } as const
+    const full = (body: string) => (
+      <Text size="caption" dimColor wrap="wrap">
+        {body}
+      </Text>
+    )
     // A bordered card: title on the left, an optional badge or button on the right.
     const card = (title: string, right: RenderChildren | null, body: RenderChildren) => (
-      <Box flexDirection="column" borderStyle="round" borderColor="promptBorder" paddingX={1} paddingY={isTerminal ? 0 : 1} gap={1}>
+      <Box flexDirection="column" borderStyle="round" borderColor="promptBorder" paddingX={isTerminal ? 1 : 2} paddingY={isTerminal ? 0 : 2} gap={GAP.block}>
         <Box flexDirection="row" justifyContent="space-between" alignItems="center">
           <Text size="body" weight="semibold" bold>
             {title}
@@ -347,22 +348,37 @@ export const register: Register = on => {
           {name}
         </Text>,
       )
-    // A colored letter tile standing in for an app's logo.
-    const appIcon = (label: string) => (
+    // The app's logo where the surface can draw one; elsewhere a letter tile in its brand color.
+    const appIcon = (label: string) => {
+      const svg = logoSvg(label)
+      return Svg && svg ? <Svg source={svg} alt={`${label} logo`} width={20} height={20} /> : letterTile(label)
+    }
+    const letterTile = (label: string) => (
       <Box backgroundColor={appColor(label)} width={3} justifyContent="center" flexShrink={0}>
         <Text bold weight="bold" color="#ffffff">
           {label.charAt(0).toUpperCase()}
         </Text>
       </Box>
     )
-    type RowSpec = { id: string; name: string; status?: string; tone?: Tone | 'suggestion'; sub?: string; dim?: boolean; icon?: RenderChildren; action?: RenderChildren }
-    // A list row: [icon] name chip left, colored status (and any switch) right, description underneath.
+    // A name that opens to its details: ▸ says there's more, ▾ says it's open.
+    const opener = (id: string, name: string, dim?: boolean) =>
+      chip(
+        <Button key={`row-${id}`} plain onPress={() => flip('expanded', id)}>
+          <Text mono weight="semibold" bold dimColor={dim}>
+            {name}
+          </Text>
+          <Text dimColor>{v.expanded.includes(id) ? ' ▾' : ' ▸'}</Text>
+        </Button>,
+      )
+    type RowSpec = { id: string; name: string; status?: string; tone?: Tone | 'suggestion'; sub?: string; showSub?: boolean; dim?: boolean; icon?: RenderChildren; action?: RenderChildren }
+    // A list row: [icon] name left, colored status (and any switch) right. Details only once the name is pressed,
+    // unless showSub says they matter at a glance (how to fix an app).
     const row = (r: RowSpec) => (
-      <Box flexDirection="column" gap={isTerminal ? 0 : 'xs'}>
+      <Box flexDirection="column" gap={GAP.tight}>
         <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
           <Box flexDirection="row" gap={1} flexShrink={1} alignItems="center">
             {r.icon}
-            {chipText(r.name, r.dim)}
+            {r.sub && !r.showSub ? opener(r.id, r.name, r.dim) : chipText(r.name, r.dim)}
           </Box>
           <Box flexDirection="row" gap={1} alignItems="center" flexShrink={0}>
             {r.status && (
@@ -373,7 +389,7 @@ export const register: Register = on => {
             {r.action}
           </Box>
         </Box>
-        {r.sub && more(r.id, r.sub)}
+        {r.sub && (r.showSub || v.expanded.includes(r.id)) && full(r.sub)}
       </Box>
     )
     // A big number over a small label.
@@ -397,9 +413,9 @@ export const register: Register = on => {
     const openOnly = (k: keyof Open) => update($, open, o => ({ commands: false, plugins: false, services: false, [k]: !o[k] }))
     // An open list: a colored rail down its left edge marks where it starts and ends.
     const list = (k: keyof Open, label: string, body: RenderChildren) => (
-      <Box flexDirection="row" gap={1} paddingY={1}>
+      <Box flexDirection="row" gap={isTerminal ? 1 : 'md'} paddingY={1}>
         <Box width={isTerminal ? 1 : 0.3} backgroundColor="suggestion" flexShrink={0} />
-        <Box flexDirection="column" gap={1} flexGrow={1} flexShrink={1}>
+        <Box flexDirection="column" gap={GAP.block} flexGrow={1} flexShrink={1}>
           {body}
           <Button key={`close-${k}`} plain dimColor label={`▴ Close ${label.toLowerCase()}`} onPress={() => openOnly(k)} />
         </Box>
@@ -409,7 +425,7 @@ export const register: Register = on => {
     const capped = <T,>(id: string, items: T[], draw: (x: T) => RenderChildren, cap = CAP) => {
       const all = v.showAll.includes(id)
       return (
-        <Box flexDirection="column" gap={1}>
+        <Box flexDirection="column" gap={GAP.block}>
           {(all ? items : items.slice(0, cap)).map(draw)}
           {items.length > cap && <Button key={`all-${id}`} plain label={all ? 'Show fewer' : `Show all ${items.length}`} onPress={() => flip('showAll', id)} />}
         </Box>
@@ -481,11 +497,11 @@ export const register: Register = on => {
     const internal = svc.filter(sv => sv.isInternal).length
     const serviceRow = (sv: (typeof svc)[number]) => {
       const [state, tone, fix] = SERVER_STATE[sv.state] ?? [sv.state, undefined, '']
-      return row({ id: `svc-${sv.name}`, name: sv.label, status: state, tone, sub: fix ? `To fix, ${fix}` : `From ${sv.from}`, icon: appIcon(sv.label) })
+      return row({ id: `svc-${sv.name}`, name: sv.label, status: state, tone, sub: fix ? `To fix, ${fix}` : `From ${sv.from}`, showSub: fix !== '', icon: appIcon(sv.label) })
     }
 
     return (
-      <Box flexDirection="column" gap={isTerminal ? 1 : 'md'}>
+      <Box flexDirection="column" gap={GAP.section}>
         {pending !== '' && (
           <Box flexDirection="column" borderStyle="round" borderColor="suggestion" paddingX={1} gap={isTerminal ? 0 : 'xs'}>
             <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
@@ -515,7 +531,7 @@ export const register: Register = on => {
         </Box>
 
         {/* Find a command: the box itself asks the question */}
-        <Box flexDirection="column" gap={1}>
+        <Box flexDirection="column" gap={GAP.block}>
           <Input
             key="ask"
             placeholder="⌕  What do you want to do?"
@@ -527,9 +543,9 @@ export const register: Register = on => {
             }}
           />
           {hints.map(c => (
-            <Box flexDirection="column" gap={isTerminal ? 0 : 'xs'}>
+            <Box flexDirection="column" gap={GAP.tight}>
               <Box flexDirection="row">{chip(<Button key={`hint-${c.name}`} plain label={`/${c.name}`} onPress={() => copyCommand(c.name)} />)}</Box>
-              {more(`hint-${c.name}`, c.description)}
+              {full(firstSentence(c.description))}
             </Box>
           ))}
           {hints.length > 0 && detail('Click a name to copy it, then paste in the chat.')}
@@ -542,7 +558,7 @@ export const register: Register = on => {
           <Text size="caption" color={verdict.tone}>
             ● {verdict.label}
           </Text>,
-          <Box flexDirection="column" gap={1}>
+          <Box flexDirection="column" gap={GAP.block}>
             <Box flexDirection="row" gap={2}>
               {tile(s.items, 'skills')}
               {plugins !== undefined && tile(chosenPlugins.filter(isOn).length, 'plugins on')}
@@ -577,7 +593,7 @@ export const register: Register = on => {
         )}
 
         {/* Recommendations: one card each, saying what it does and why it fits here */}
-        <Box flexDirection="column" gap={1}>
+        <Box flexDirection="column" gap={GAP.block}>
           <Box flexDirection="row" justifyContent="space-between" alignItems="center">
             <Text size="body" weight="semibold" bold>
               Recommended for this project
@@ -590,18 +606,18 @@ export const register: Register = on => {
             'recs',
             recs,
             r => (
-              <Box flexDirection="column" borderStyle="round" borderColor={r.isInstalled ? 'promptBorder' : 'suggestion'} paddingX={1} paddingY={isTerminal ? 0 : 1} gap={isTerminal ? 0 : 'xs'}>
+              <Box flexDirection="column" borderStyle="round" borderColor={r.isInstalled ? 'promptBorder' : 'suggestion'} paddingX={isTerminal ? 1 : 2} paddingY={isTerminal ? 0 : 1} gap={GAP.block}>
                 <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
-                  {chipText(r.isInstalled ? `/${r.name}` : r.name)}
+                  {r.does !== '' ? opener(`rec-${r.name}`, r.isInstalled ? `/${r.name}` : r.name) : chipText(r.isInstalled ? `/${r.name}` : r.name)}
                   <Text size="caption" color={r.isInstalled ? 'success' : 'suggestion'}>
                     {r.isInstalled ? '✓ You have it' : '+ Plugin to add'}
                   </Text>
                 </Box>
-                {r.does !== '' && more(`rec-${r.name}`, r.does)}
                 <Text size="caption">
                   <Text bold>Why here: </Text>
                   {r.why}
                 </Text>
+                {r.does !== '' && v.expanded.includes(`rec-${r.name}`) && full(r.does)}
                 <Box flexDirection="row">
                   <Button
                     key={`use-${r.name}`}

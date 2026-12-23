@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 import type { CommandInfo, On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
 
-import { appColor, health, load, recommend, serviceName, suggest } from '../hooks/register'
+import { appColor, health, load, logoSvg, recommend, serviceName, suggest } from '../hooks/register'
 
 const PANE = {
   plugin: 'skill-finder-band',
@@ -170,6 +170,8 @@ test('folded sections open to list commands, plugins and services in plain words
   await ui.press({ key: 'fold-commands' })
   expect((await ui.find({ type: 'Text', text: /Built into Claude Code \(3\)/ }))?.text).toBeTruthy()
   expect((await ui.find({ type: 'Text', text: /^\/compact$/ }))?.text).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /Clear conversation history/ })).toBeUndefined() // details wait for a press
+  await ui.press({ key: 'row-cmd-compact' })
   expect((await ui.find({ type: 'Text', text: /Clear conversation history/ }))?.text).toBeTruthy()
   expect((await ui.find({ type: 'Text', text: /^only when typed$/ }))?.text).toBeTruthy()
   expect((await ui.find({ type: 'Text', text: /^never used$/ }))?.text).toBeTruthy()
@@ -177,6 +179,7 @@ test('folded sections open to list commands, plugins and services in plain words
 
   await ui.press({ key: 'fold-plugins' })
   expect((await ui.find({ type: 'Text', text: /^● On$/ }))?.text).toBeTruthy()
+  await ui.press({ key: 'row-pl-engineering' })
   expect((await ui.find({ type: 'Text', text: /^10 skills · From your Claude account$/ }))?.text).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /cc-plugin-telemetry/ })).toBeUndefined()
   expect((await ui.find({ type: 'Text', text: /\+ 1 built into Claude Code/ }))?.text).toBeTruthy()
@@ -285,16 +288,17 @@ test('recommend fills built-in descriptions from the command list', () => {
   const recs = recommend(STATS as never, COMMANDS as never)
   expect(recs.map(r => r.name)).toEqual(['animate-expo', 'simplify', 'shipcheck'])
   expect(recs[1]!.does).toBe(COMMANDS.find(c => c.name === 'simplify')!.description)
-  expect(appColor('Slack')).toBe('#611f69')
+  expect(appColor('Slack')).toBe('#4a154b')
   expect(appColor('Some New App')).toBe(appColor('Some New App'))
 })
 
-test('a long description opens in full with Show more', async ($, on) => {
+test('a recommendation opens to its full description when its name is pressed', async ($, on) => {
   const long = 'Does one thing well. '.repeat(10).trim()
   world(on, { ...STATS, fits: [['/long-one', long, 'Made for Expo, which this project uses']] })
   const ui = await scanned($)
-  await ui.press({ key: 'more-rec-long-one' })
-  expect((await ui.find({ type: 'Button', text: /Show less/ }))?.text).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: long })).toBeUndefined()
+  await ui.press({ key: 'row-rec-long-one' })
+  expect((await ui.find({ type: 'Text', text: long }))?.text).toBe(long)
   await ui.unmount()
 })
 
@@ -356,4 +360,18 @@ test('a switch the command refuses falls back to copying it', async ($, on) => {
   expect(copied).toContain('/plugin enable unslop@heydamir')
   expect(await ui.find({ type: 'Text', text: /after apply/ })).toBeUndefined()
   await ui.unmount()
+})
+
+test('connected apps show their real logo where the surface draws SVG, and a letter tile in the terminal', async ($, on) => {
+  world(on)
+  const desk = await scanned($, 'desktop')
+  await desk.press({ key: 'fold-services' })
+  expect(await desk.find({ type: 'Svg', alt: 'Slack logo' } as never)).toBeTruthy()
+  await desk.unmount()
+  const term = await scanned($, 'terminal') // the apps list is still open: which lists are open is shared state
+  expect(await term.find({ type: 'Svg' } as never)).toBeUndefined()
+  expect((await term.find({ type: 'Text', text: /^S$/ }))?.text).toBe('S')
+  await term.unmount()
+  expect(logoSvg('Slack')).toContain('fill="#4a154b"')
+  expect(logoSvg('Some New App')).toBeUndefined()
 })

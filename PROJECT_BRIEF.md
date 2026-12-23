@@ -42,8 +42,8 @@ People using Claude Code who have collected a lot of skills and plugins and lost
 1. Install the skill: copy the `skill-finder` folder into your personal skills folder (`.claude/skills/` in your home folder).
 2. Add the panel: in Claude Code, type
    ```
-   /plugin marketplace add <path to this folder>
-   /plugin install skill-finder-band@skillsfinder-local
+   /plugin marketplace add kaydee001/skill-finder
+   /plugin install skill-finder-band@skill-finder
    ```
 3. Open a new chat. The panel appears on the side. Type `/skill-finder-panel off` or `/skill-finder-panel on` to hide it or show it again.
 4. Type `/skill-finder` for the full report, `/skill-finder brief` to write this file, or `/skill-finder <what you want to do>` to find a matching command.

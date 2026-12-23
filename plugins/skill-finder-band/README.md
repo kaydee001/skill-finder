@@ -16,5 +16,7 @@ Needs Python 3, and the skill-finder skill copied into `~/.claude/skills/skill-f
 
 ```
 /plugin marketplace add kaydee001/skill-finder
-/plugin install skill-finder-band@skillsfinder-local
+/plugin install skill-finder-band@skill-finder
 ```
+
+App logos come from [Simple Icons](https://simpleicons.org) (CC0 1.0). They are their owners' trademarks, shown only to name each app.
